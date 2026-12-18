@@ -7,7 +7,6 @@
  * All recommendations use cautious wording per good clinical practice:
  * "consider", "refer to specialist", "clinical correlation required".
  *
- * References: SRS/SOSORT 2024, Lonstein & Carlson 1992, POSNA guidelines
  */
 
 import type { Lang } from '@/lib/i18n';
@@ -31,180 +30,14 @@ export interface FootClinicalRec {
   orthoticRecommendation: string;
 }
 
-// ── Severity helpers ─────────────────────────────────────────
-
-function classifyCobb(deg: number): SeverityLevel {
-  if (deg < 10)  return 'normal';
-  if (deg < 25)  return 'mild';
-  if (deg < 45)  return 'moderate';
-  return 'severe';
-}
-
-function isSkeletallyImmature(age: number, risser?: number): boolean {
-  if (risser != null) return risser <= 2;
-  return age < 16;
-}
-
-// ── Spine recommendations ─────────────────────────────────────
-
-export function getSpineRecs(
-  cobb: number,
-  curveLocation: CurveLocation,
-  lang: Lang,
-  ageStr?: string,
-  genderStr?: string,
-  risserStr?: string
-): ClinicalRec {
-  const rawAge = ageStr    ? parseFloat(ageStr)  : NaN;
-  const age    = isNaN(rawAge) ? NaN : Math.max(0, Math.min(120, rawAge));
-  const rawRisser = risserStr ? parseInt(risserStr) : undefined;
-  const risser = rawRisser != null && isFinite(rawRisser)
-    ? Math.max(0, Math.min(5, rawRisser)) : undefined;
-  const sev    = classifyCobb(cobb);
-  const immature = !isNaN(age) && isSkeletallyImmature(age, risser);
-  const gL = (genderStr || '').toLowerCase();
-  const isFemale = gL.includes('female') || gL.includes('kadın') || gL.includes('أنثى');
-
-  if (lang === 'tr') return getSpineRecsTR(cobb, sev, curveLocation, age, immature, isFemale, risser);
-  if (lang === 'ar') return getSpineRecsAR(cobb, sev, curveLocation, age, immature, isFemale, risser);
-  return getSpineRecsEN(cobb, sev, curveLocation, age, immature, isFemale, risser);
-}
-
-function getSpineRecsEN(
-  cobb: number, sev: SeverityLevel, loc: CurveLocation,
-  _age: number, immature: boolean, _isFemale: boolean, risser?: number
-): ClinicalRec {
-  const loc_ = loc.charAt(0).toUpperCase() + loc.slice(1);
-
-  const overallDescription =
-    `${loc_} scoliosis with Cobb angle ${cobb}° (${sev}). ` +
-    (immature ? `Patient is skeletally immature${risser != null ? ` (Risser ${risser})` : ''} — progressive risk elevated. ` : '') +
-    `Clinical correlation with physical examination is required.`;
-
-  let ageRec: string;
-  if (sev === 'normal') {
-    ageRec = 'Cobb angle <10°: within normal variation. Clinical monitoring is sufficient. Annual postural check recommended for growing patients.';
-  } else if (sev === 'mild') {
-    ageRec = 'Mild scoliosis (10–24°). Schroth-based physiotherapy exercise program recommended. ' +
-      (immature ? 'Skeletal immaturity noted — consider more frequent follow-up (every 4–6 months). ' : '') +
-      'Refer to PMR Specialist Physician for clinical assessment.';
-  } else if (sev === 'moderate') {
-    ageRec = 'Moderate scoliosis (25–44°). ' +
-      (immature
-        ? 'Patient is skeletally immature — consider brace (TLSO) evaluation by a PMR/spine specialist. Schroth physiotherapy alongside bracing is recommended.'
-        : 'Schroth physiotherapy and follow-up recommended. Surgical consultation if progression documented.') +
-      ' Refer to PMR Specialist Physician.';
-  } else {
-    ageRec = 'Severe scoliosis (≥45°). Surgical consultation should be considered. ' +
-      'Refer to PMR Specialist Physician and spinal surgery team for evaluation. ' +
-      'This is a decision-support tool — final clinical decisions rest with the treating clinician.';
-  }
-
-  const treatmentPlan =
-    sev === 'normal' ? 'Clinical monitoring. Postural education. No active intervention required unless progression documented.' :
-    sev === 'mild'   ? 'Schroth physiotherapy (consider BSPTS-certified physiotherapist). Core stabilization. Postural correction.' :
-    sev === 'moderate'? (immature
-      ? 'TLSO brace evaluation (target correction ≥50% in brace). Schroth physiotherapy alongside bracing. Compliance monitoring essential.'
-      : 'Schroth physiotherapy. Serial radiographic follow-up. Surgical consultation if progression ≥5° per year.') :
-      'Spinal surgical consultation. Discuss instrumented spinal fusion if indicated. Detailed imaging (MRI/CT) may be required.';
-
-  const followupPlan =
-    sev === 'normal'   ? 'Annual clinical review. Radiograph only if symptoms or visible asymmetry increases.' :
-    sev === 'mild'     ? (immature ? 'Every 4–6 months during growth. Radiograph at each visit.' : 'Every 6–12 months. Radiograph annually.') :
-    sev === 'moderate' ? 'Every 3–4 months. Serial radiographs. Assess brace correction if bracing initiated.' :
-                         'Surgical team assessment. Frequency per surgeon recommendation.';
-
-  const imagingIndications =
-    cobb > 35 ? 'MRI of the entire spine recommended to exclude intraspinal pathology before surgical planning.' :
-    cobb > 20 && immature ? 'Bending films may be considered for Lenke classification if surgical planning is anticipated.' :
-    'Routine standing full-length PA radiograph at follow-up. Lateral view if sagittal parameters needed.';
-
-  return { overallDescription, ageBasedRecommendation: ageRec, treatmentPlan, followupPlan, imagingIndications };
-}
-
-function getSpineRecsTR(
-  cobb: number, sev: SeverityLevel, loc: CurveLocation,
-  _age: number, immature: boolean, _isFemale: boolean, risser?: number
-): ClinicalRec {
-  const locTR = { thoracic:'Torasik', thoracolumbar:'Torakolomber', lumbar:'Lomber' }[loc] ?? loc;
-
-  const overallDescription =
-    `${locTR} bölgede ${cobb}° Cobb açılı ${sev==='normal'?'normal sınır':'skolyoz'} tespit edildi. ` +
-    (immature ? `Kemik olgunlaşması tamamlanmamış (Risser ${risser ?? '?'}) — ilerleme riski yüksek. ` : '') +
-    `Klinik korelasyon ve fizik muayene zorunludur.`;
-
-  let ageRec: string;
-  if (sev === 'normal') {
-    ageRec = 'Cobb açısı <10°: klinik skolyoz tanım sınırı altında. Yıllık klinik takip yeterli.';
-  } else if (sev === 'mild') {
-    ageRec = `Hafif skolyoz (10–24°). Schroth egzersiz programı önerilir. ` +
-      (immature ? 'Kemik olgunlaşması devam ettiğinden 4–6 ayda bir FTR Uzman Hekimi değerlendirmesi önerilir. ' : '') +
-      'FTR Uzman Hekimine başvurunuz.';
-  } else if (sev === 'moderate') {
-    ageRec = `Orta şiddette skolyoz (25–44°). ` +
-      (immature
-        ? 'Kemik olgunlaşması devam etmekte — TLSO korse değerlendirmesi için FTR Uzman Hekimine başvurunuz. Korse ile eş zamanlı Schroth fizyoterapisi önerilir.'
-        : 'Schroth fizyoterapisi ve yakın takip önerilir. Yıllık ≥5° ilerleme varsa cerrahi konsültasyon değerlendirilmeli.') +
-      ' FTR Uzman Hekimine başvurunuz.';
-  } else {
-    ageRec = 'Şiddetli skolyoz (≥45°). Cerrahi konsültasyon değerlendirilmeli. FTR Uzman Hekimi ve omurga cerrahi ekibiyle görüşülmesi önerilir. Bu araç yalnızca karar desteği sağlar; tedavi kararı klinisyene aittir.';
-  }
-
-  const treatmentPlan =
-    sev === 'normal'   ? 'Klinik takip. Postür eğitimi. İlerleme olmadıkça aktif müdahale gerekmez.' :
-    sev === 'mild'     ? 'Schroth fizyoterapisi (tercihen BSPTS sertifikalı). Kor stabilizasyon egzersizleri. Postür düzeltme.' :
-    sev === 'moderate' ? (immature
-      ? 'TLSO korse değerlendirmesi (hedef: korse içinde ≥%50 düzelme). Korse ile eş zamanlı Schroth fizyoterapisi.'
-      : 'Schroth fizyoterapisi. Seri radyolojik takip. Yıllık ≥5° ilerleme varsa cerrahi konsültasyon.') :
-      'Omurga cerrahi konsültasyonu. Enstrümantasyonlu füzyon tartışılmalı. Preoperatif MRI/BT gerekebilir.';
-
-  const followupPlan =
-    sev === 'normal'   ? 'Yıllık klinik değerlendirme. Semptom/asimetri artışı yoksa direkt grafi gerekmez.' :
-    sev === 'mild'     ? (immature ? 'Büyüme döneminde 4–6 ayda bir. Her kontrolde PA grafi.' : '6–12 ayda bir. Yıllık grafi.') :
-    sev === 'moderate' ? '3–4 ayda bir. Seri grafi. Korse takibinde korse içi kontrol grafisi.' :
-                         'Cerrahi ekip takvimine göre. Ameliyat öncesi tüm omurga görüntüleme.';
-
-  const imagingIndications =
-    cobb > 35 ? 'Cerrahi planlama öncesi tüm omurga MRI ile intraspinal patoloji ekarte edilmelidir.' :
-    cobb > 20 && immature ? 'Lenke sınıflaması gerekirse eğilme grafileri planlanabilir.' :
-    'Rutin ayakta PA omurga grafisi. Sagittal parametreler için lateral grafi eklenebilir.';
-
-  return { overallDescription, ageBasedRecommendation: ageRec, treatmentPlan, followupPlan, imagingIndications };
-}
-
-function getSpineRecsAR(
-  cobb: number, sev: SeverityLevel, loc: CurveLocation,
-  _age: number, immature: boolean, _isFemale: boolean, risser?: number
-): ClinicalRec {
-  const sevAR = { normal:'طبيعي', mild:'خفيف', moderate:'متوسط', severe:'شديد' }[sev] ?? sev;
-
-  const overallDescription = `جنف ${sevAR} بزاوية كوب ${cobb}° في المنطقة ${loc}. ` +
-    (immature ? `المريض في مرحلة النمو (ريسر ${risser ?? '?'}) — خطر التقدم مرتفع. ` : '') +
-    `التقييم السريري والفحص البدني ضروريان.`;
-
-  const ageRec =
-    sev === 'normal'   ? 'زاوية كوب <10°: ضمن الحدود الطبيعية. متابعة سنوية كافية.' :
-    sev === 'mild'     ? `جنف خفيف (10-24°). تمارين شروث موصى بها. ${immature ? 'متابعة كل 4-6 أشهر نظراً للنمو. ' : ''}استشر أخصائي طب طبيعي وتأهيل.` :
-    sev === 'moderate' ? `جنف متوسط (25-44°). ${immature ? 'تقييم دعامة TLSO مع استمرار النمو. ' : 'تمارين وعلاج طبيعي. '}استشر أخصائياً متخصصاً.` :
-                         'جنف شديد (≥45°). استشارة جراحية ضرورية. قرار العلاج يعود للطبيب المعالج.';
-
-  const treatmentPlan =
-    sev === 'normal'   ? 'متابعة سريرية. تثقيف وقائي. لا تدخل نشط ما لم يتقدم الانحناء.' :
-    sev === 'mild'     ? 'تمارين شروث (BSPTS). تقوية العضلات الأساسية.' :
-    sev === 'moderate' ? (immature ? 'تقييم دعامة TLSO مع تمارين شروث.' : 'تمارين وعلاج طبيعي. استشارة جراحية عند التقدم.') :
-                         'استشارة جراحية. إيماء بالاندماج إذا لزم. تصوير MRI/CT قبل الجراحة.';
-
-  const followupPlan =
-    sev === 'normal'   ? 'مراجعة سنوية.' :
-    sev === 'mild'     ? (immature ? 'كل 4-6 أشهر خلال النمو.' : 'كل 6-12 شهراً.') :
-    sev === 'moderate' ? 'كل 3-4 أشهر مع أشعة متسلسلة.' :
-                         'وفق جدول الفريق الجراحي.';
-
-  const imagingIndications =
-    cobb > 35 ? 'MRI كامل للعمود الفقري للاستبعاد المبكر قبل الجراحة.' :
-    'صورة PA واقفة للمتابعة الدورية.';
-
-  return { overallDescription, ageBasedRecommendation: ageRec, treatmentPlan, followupPlan, imagingIndications };
+// Do not assign a treatment path to an unconfirmed model output.
+export function getSpineRecs(_cobb:number, _location:CurveLocation, lang:Lang, _age?:string, _gender?:string, _risser?:string):ClinicalRec {
+  const [overallDescription,ageBasedRecommendation,treatmentPlan,followupPlan,imagingIndications]={
+    tr:['Klinik doğrulama gerekli.','Boy uzaması ve iskelet olgunluğunu değerlendirin.','Uç omurları doğrulayın ve klinik yol haritasını kullanın.','Önceki grafilerde aynı eğriyi karşılaştırın.','Ek görüntüleme ihtiyacına muayene bulgularıyla karar verin.'],
+    en:['Clinical verification required.','Assess growth and skeletal maturity.','Confirm end vertebrae before discussing options.','Compare the same curve on prior films.','Base further imaging on clinical findings.'],
+    ar:['يلزم التحقق السريري.','قيّم النمو ونضج الهيكل العظمي.','تحقق من الفقرات الطرفية قبل مناقشة الخيارات.','قارن نفس المنحنى بالصور السابقة.','حدّد الحاجة للتصوير بناءً على الفحص.']
+  }[lang];
+  return {overallDescription,ageBasedRecommendation,treatmentPlan,followupPlan,imagingIndications};
 }
 
 // ── Foot recommendations ──────────────────────────────────────

@@ -1,6 +1,11 @@
 import React, { useRef, useEffect, useState } from 'react';
 import type { SpineAnalysisResult, FootAnalysisResult } from '@/types';
 import type { Translations, Lang } from '@/lib/i18n';
+import { localCopy } from '@/components/LocalCobb';
+import { getArchiveCopy } from '@/lib/archiveCopy';
+import { getProjectCopy } from '@/lib/projectCopy';
+import type { ManualMeasurement } from '@/lib/manualWorkspace';
+import type { CobbValidationResult } from '@/lib/cobbCalculation';
 
 function esc(s: unknown): string {
   return String(s ?? '')
@@ -12,6 +17,7 @@ function esc(s: unknown): string {
 }
 
 interface ReportModalProps {
+  validations?: CobbValidationResult[];
   open: boolean;
   onClose: () => void;
   modality: 'spine' | 'foot';
@@ -19,15 +25,21 @@ interface ReportModalProps {
   footResult?: FootAnalysisResult | null;
   patientAge: string;
   patientGender: string;
+  patientCode?:string;
+  examDate?:string;
+  manualMeasurements?:Array<ManualMeasurement&{angle:number}>;
+  manualSnapshot?:string;
   notes: string;
   lang: Lang;
   t: Translations;
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({
-  open, onClose, modality, spineResult, footResult, patientAge, patientGender, notes, lang, t
+  open, onClose, modality, spineResult, validations, footResult, patientAge, patientGender, patientCode='', examDate='', manualMeasurements,manualSnapshot,notes, lang, t
 }) => {
   const contentRef    = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef=useRef(onClose);closeRef.current=onClose;
   const [pdfLoading, setPdfLoading] = useState(false);
 
   // CRITICAL FIX: hooks MUST come before any conditional return.
@@ -46,12 +58,35 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     document.body.style.position = 'fixed';
     document.body.style.top      = `-${scrollY}px`;
     document.body.style.width    = '100%';
+    const previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const background:{element:HTMLElement;inert:boolean}[]=[];
+    let branch:HTMLElement|null=dialogRef.current;
+    while(branch?.parentElement){
+      for(const sibling of branch.parentElement.children){
+        if(sibling!==branch&&sibling instanceof HTMLElement){background.push({element:sibling,inert:sibling.inert});sibling.inert=true;}
+      }
+      branch=branch.parentElement;if(branch===document.body)break;
+    }
+    dialogRef.current?.focus();
+    const trap=(event:KeyboardEvent)=>{
+      if(event.key==='Escape'){event.preventDefault();closeRef.current();return;}
+      if(event.key!=='Tab')return;
+      const root=dialogRef.current;if(!root)return;
+      const items=[...root.querySelectorAll<HTMLElement>('button:not(:disabled),[tabindex="0"]')].filter(el=>el.getClientRects().length>0);
+      event.preventDefault();
+      if(!items.length){root.focus();return;}
+      const index=items.indexOf(document.activeElement as HTMLElement);
+      items[index<0?(event.shiftKey?items.length-1:0):(index+(event.shiftKey?-1:1)+items.length)%items.length].focus();
+    };
+    document.addEventListener('keydown',trap);
     return () => {
+      document.removeEventListener('keydown',trap);background.forEach(({element,inert})=>{element.inert=inert;});
       document.body.style.overflow = prevOverflow;
       document.body.style.position = prevPosition;
       document.body.style.top      = prevTop;
       document.body.style.width    = prevWidth;
       window.scrollTo(0, scrollY);
+      if(previousFocus?.isConnected)previousFocus.focus();
     };
   }, [open]);
 
@@ -60,6 +95,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   const dateLocale = lang === 'tr' ? 'tr-TR' : lang === 'ar' ? 'ar-SA' : 'en-US';
   const date = new Date().toLocaleDateString(dateLocale, { year:'numeric', month:'long', day:'numeric' });
   const time = new Date().toLocaleTimeString(dateLocale);
+  const encounterLabels=getArchiveCopy(lang);
+  const encounterRow=`<tr><th>${encounterLabels.code}</th><td>${esc(patientCode)||'—'}</td><th>${encounterLabels.date}</th><td>${esc(examDate)||'—'}</td></tr>`;
 
   // ── Localized report labels ────────────────────────────────────
   const lbl = {
@@ -209,6 +246,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
       <p style="color:#555;font-size:12px">${date} · ${time} · cobbai.vercel.app</p>
       <h2>${lbl.ptInfo}</h2>
       <table>
+        ${encounterRow}
         <tr><th>${lbl.age}</th><td>${esc(patientAge)||'—'}</td><th>${lbl.gender}</th><td>${esc(patientGender)||'—'}</td></tr>
         <tr><th>${lbl.imgQual}</th><td>${esc(spineResult.image_quality)}</td><th>${lbl.conf}</th><td>${esc(spineResult.measurement_confidence)}</td></tr>
         <tr><th>${lbl.vertCount}</th><td>${esc(spineResult.vertebrae_detected)}</td><th>${lbl.view}</th><td>${esc(spineResult.view_type)}</td></tr>
@@ -220,7 +258,11 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           <tr>
             <td>${i+1}</td>
             <td>${esc(c.label)}</td>
-            <td><strong>${esc(c.cobb_angle)}°</strong></td>
+            <td><strong>${esc(c.cobb_angle)}°</strong>
+              ${c.manually_corrected ? (lang==='tr'?' · Manuel düzeltme':lang==='ar'?' · تصحيح يدوي':' · Manual correction')
+                : validations?.[i]?.isConsistent===false
+                  ? `<br>${lang==='tr'?'Çizgilerden ölçülen değeri doğrulayın':lang==='ar'?'تحقق من قياس الخطوط':'Verify line measurement'} ${esc(validations[i].geometryCobb)}°` : ''}
+            </td>
             <td><span class="pill" style="background:${sevBg(c.severity)};color:${sevCol(c.severity)}">${esc(c.severity)}</span></td>
             <td>${esc(c.curve_location)}</td>
             <td>${esc(c.upper_vertebra_name)||'—'}</td>
@@ -249,6 +291,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
       <p style="color:#555;font-size:12px">${date} · ${time} · cobbai.vercel.app</p>
       <h2>${lbl.ptInfo}</h2>
       <table>
+        ${encounterRow}
         <tr><th>${lbl.age}</th><td>${esc(patientAge)||'—'}</td><th>${lbl.gender}</th><td>${esc(patientGender)||'—'}</td></tr>
         <tr><th>${lbl.foot}</th><td>${esc(footResult.foot_side)}</td><th>${lbl.conf}</th><td>${esc(footResult.measurement_confidence)}</td></tr>
       </table>
@@ -268,14 +311,31 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     `;
   };
 
-  const html = modality === 'spine' ? buildSpineReport() : buildFootReport();
+  const manualLabels=getProjectCopy(lang);
+  const assisted=manualMeasurements?.some(m=>m.origin==='local');
+  const reportTitle=assisted?localCopy[lang].report:manualLabels.reportTitle;
+  const isManual=Boolean(manualMeasurements?.length);
+  const html = isManual ? `
+    <h1>CobbAI — ${reportTitle}</h1>
+    <p>${date} · ${time}</p>
+    <h2>${lbl.ptInfo}</h2><table>${encounterRow}
+      <tr><th>${lbl.age}</th><td>${esc(patientAge)||'—'}</td><th>${lbl.gender}</th><td>${esc(patientGender)||'—'}</td></tr></table>
+    <h2>${manualLabels.measurements}</h2><table>
+      <tr><th>#</th><th>${manualLabels.label}</th><th>Cobb</th><th>${manualLabels.source}</th></tr>
+      ${manualMeasurements!.map((m,index)=>`<tr><td>${index+1}</td><td>${esc(m.label)}</td><td><strong>${esc(m.angle)}°</strong></td><td>${m.origin==='local'?getArchiveCopy(lang).source.local:manualLabels.manual}
+        ${m.localReview?`<br/><strong>${localCopy[lang].warningSource}</strong> · ${localCopy[lang][m.localReview]}`:''}</td></tr>`).join('')}
+    </table>
+    ${manualSnapshot?.startsWith('data:image/png;base64,')?`<h2>${manualLabels.snapshot}</h2><img alt="${manualLabels.snapshot}" src="${esc(manualSnapshot)}" style="max-width:100%;max-height:650px;object-fit:contain"/>`:''}
+    ${notes?`<h2>${lbl.docNotes}</h2><p>${esc(notes).replace(/\n/g,'<br>')}</p>`:''}
+    <div class="disclaimer">${assisted?localCopy[lang].note:manualLabels.manualNote}</div>
+  ` : modality === 'spine' ? buildSpineReport() : buildFootReport();
 
   return (
     <div style={{ position:'fixed', inset:0, zIndex:10000, background:'rgba(0,0,0,.88)', display:'flex', alignItems:'flex-start', justifyContent:'center', padding:'1rem', overflowY:'auto' }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.15)', borderRadius:14, maxWidth:700, width:'100%', margin:'2rem auto' }}>
-        <div style={{ padding:'16px 20px', borderBottom:'1px solid rgba(255,255,255,.08)', display:'flex', alignItems:'center', justifyContent:'space-between' }}>
-          <span style={{ fontSize:18, fontWeight:600 }}>{t.reportTitle}</span>
+      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={isManual?reportTitle:t.reportTitle} style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.15)', borderRadius:14, maxWidth:700, width:'100%', margin:'2rem auto' }}>
+        <div style={{ padding:'16px 20px', borderBottom:'1px solid rgba(255,255,255,.08)', display:'flex', flexWrap:'wrap', gap:12, alignItems:'center', justifyContent:'space-between' }}>
+          <span style={{ fontSize:18, fontWeight:600 }}>{isManual?reportTitle:t.reportTitle}</span>
           <div style={{ display:'flex', gap:8 }}>
             {/* PDF download — html2canvas full-page, crisp */}
             <button
@@ -293,7 +353,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             <button onClick={onClose} style={{ width:32, height:32, border:'1px solid rgba(255,255,255,.15)', borderRadius:6, background:'transparent', color:'#7a8fa0', fontSize:18, cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center' }}>✕</button>
           </div>
         </div>
-        <div ref={contentRef} style={{ padding:24, fontSize:14, color:'#b0bec5', lineHeight:1.7 }}
+        <div ref={contentRef} className="report-content" style={{ padding:24, fontSize:14, color:'#b0bec5', lineHeight:1.7 }}
           dangerouslySetInnerHTML={{ __html: html }} />
       </div>
     </div>

@@ -5,11 +5,10 @@ import { getT } from '@/lib/i18n';
 interface ConsentModalProps {
   open: boolean;
   lang: Lang;
-  onAccept: () => void;
   onClose: () => void;
 }
 
-export const ConsentModal: React.FC<ConsentModalProps> = ({ open, lang, onAccept, onClose }) => {
+export const ConsentModal: React.FC<ConsentModalProps> = ({ open, lang, onClose }) => {
   const t = getT(lang);
   const isRTL = lang === 'ar';
 
@@ -122,8 +121,16 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({ open, lang, onAccept
             fontSize: 13,
             lineHeight: 1.7,
           }}
-          dangerouslySetInnerHTML={{ __html: t.kvBody }}
-        />
+        >
+          <div dangerouslySetInnerHTML={{ __html: t.kvBody }}/>
+          <p style={{marginTop:14}}>
+            {import.meta.env.VITE_CARE_CONTROLLER && import.meta.env.VITE_CARE_CONTACT ?
+              [import.meta.env.VITE_CARE_CONTROLLER,import.meta.env.VITE_CARE_CONTACT].join(' · '):
+              lang==='tr'?'Veri sorumlusu ve iletişim bilgileri tanımlanmadı. Gerçek hasta verisi kullanmayın.':
+              lang==='ar'?'لم تحدد جهة التحكم وبيانات التواصل. لا تستخدم بيانات مرضى حقيقية.':
+              'Controller and contact not configured. Do not use real patient data.'}
+          </p>
+        </div>
 
         {/* Footer */}
         <div
@@ -160,29 +167,6 @@ export const ConsentModal: React.FC<ConsentModalProps> = ({ open, lang, onAccept
             }}
           >
             {t.modalClose}
-          </button>
-          <button
-            onClick={onAccept}
-            style={{
-              padding: '8px 22px',
-              borderRadius: 8,
-              border: '1px solid var(--c-green, #4caf50)',
-              background: 'var(--c-green, #4caf50)',
-              color: '#000',
-              cursor: 'pointer',
-              fontSize: 13,
-              fontWeight: 700,
-              fontFamily: 'inherit',
-              transition: 'opacity 0.15s',
-            }}
-            onMouseEnter={(e) => {
-              (e.currentTarget as HTMLButtonElement).style.opacity = '0.85';
-            }}
-            onMouseLeave={(e) => {
-              (e.currentTarget as HTMLButtonElement).style.opacity = '1';
-            }}
-          >
-            {t.modalAccept}
           </button>
         </div>
       </div>

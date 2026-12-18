@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import type { Lang } from '@/lib/i18n';
 import { getT } from '@/lib/i18n';
+import { getWorkflowCopy } from '@/lib/workflowCopy';
 import type { TrackEntry } from '@/lib/imageCache';
 
 interface TrackingPanelProps {
@@ -249,6 +250,7 @@ export const TrackingPanel: React.FC<TrackingPanelProps> = ({ modality, lang }) 
 
   return (
     <div style={cardStyle}>
+      <p className="workflow-hint" style={{ marginBottom:12 }}>{getWorkflowCopy(lang).historyHint}</p>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
         <p style={sectionTitle}>{t.histTitle}</p>

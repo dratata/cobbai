@@ -78,13 +78,11 @@ export interface Translations {
   // Footer
   footerTxt: string;
   // KVKK
-  kvPre: string;
   kvLink: string;
   kvPost: string;
   kvWarn: string;
   modalTitle: string;
   modalClose: string;
-  modalAccept: string;
   kvBody: string;
   // iOS
   iosMsg: string;
@@ -160,11 +158,11 @@ export interface Translations {
 
 const tr: Translations = {
   badge: '🦴 Yapay Zeka Analizi',
-  aiChip: 'AI · SRS/SOSORT 2024',
+  aiChip: 'AI · SRS/SOSORT',
   forDoctors: 'HEKİMLER ve FİZYOTERAPİSTLER İÇİN',
   titleS: 'X-Ray <em>Skolyoz</em> Analizi',
   titleF: 'X-Ray <em>Pes Planus</em> Analizi',
-  subS: 'Cobb Açısı · AP Görünüm · SRS/SOSORT 2024',
+  subS: 'Cobb Açısı · AP Görünüm · SRS/SOSORT',
   subF: 'Meary Açısı · Lateral Görünüm · Yük Taşımalı',
   tagline: 'Hekimler ve fizyoterapistler için tanı yardımcı aracı · Hastalar için egzersiz programları ve bilgilendirme rehberleri',
   pLbl: 'HASTA',
@@ -182,7 +180,7 @@ const tr: Translations = {
   uIcoS: '🦴',
   uIcoF: '🦶',
   changBtn: '↺ Değiştir',
-  abtnS: 'Cobb Açısını Hesapla →',
+  abtnS: 'Gemini ile çevrimiçi analiz →',
   abtnF: 'Pes Planus Analiz Et →',
   resLbl: 'ANALİZ SONUCU',
   emptyMsg: 'X-ray yükleyin ve analizi başlatın',
@@ -206,7 +204,7 @@ const tr: Translations = {
   sandersC: '1-2: Pik öncesi → en yüksek risk<br>3-4: Pik büyüme → aktif korse<br>5-6: Yavaşlıyor → azalt<br>7-8: Tamamlandı → sonlandır',
   orthoTitle: 'ÖNERİLEN ORTEZ VE AYAKKABI',
   imgTitle: 'EK TETKİK ENDİKASYONLARI',
-  discFinal: '⚕ Bu öneriler SRS/SOSORT 2024 rehberlerine dayanır. Tüm klinik kararlar için <strong>Fiziksel Tıp ve Rehabilitasyon Uzman Hekimi</strong> değerlendirmesi gereklidir.',
+  discFinal: '⚕ Bu öneriler SRS/SOSORT rehberlerine dayanır. Tüm klinik kararlar için <strong>Fiziksel Tıp ve Rehabilitasyon Uzman Hekimi</strong> değerlendirmesi gereklidir.',
   refTitle: 'Referans',
   sr1: 'Normal', sd1: 'Klinik skolyoz yok.',
   sr2: 'Hafif', sd2: 'Egzersiz, 4-6 ay takip.',
@@ -216,32 +214,28 @@ const tr: Translations = {
   fr2: 'Hafif Pes Planus', fd2: 'Tabanlık, egzersiz.',
   fr3: 'Orta', fd3: 'UCBL + fizyoterapi.',
   fr4: 'Şiddetli', fd4: 'AFO/UCBL, cerrahi.',
-  es1: 'Skolyoz Egzersiz Programı',
-  es2: 'Schroth · 13 egzersiz · TR/EN',
+  es1: 'Skolyozda nefes ve duruş',
+  es2: 'Nefes ve duruş · 60 sn',
   ef1: 'Pes Planus Egzersiz Programı',
   ef2: 'SFE · 15 egzersiz · TR/EN',
-  footerTxt: 'CobbAI © 2025 · SRS/SOSORT 2024 · ⚕ Tıbbi tavsiye değildir · cobbai.vercel.app',
-  kvPre: 'Okudum, kabul ediyorum: ',
+  footerTxt: 'CobbAI © 2025 · SRS/SOSORT · ⚕ Tıbbi tavsiye değildir · cobbai.vercel.app',
   kvLink: 'Kişisel Verilerin Korunması Bildirimi',
-  kvPost: '. Görüntümün yalnızca analiz için işlenmesine onay veriyorum. Lisanslı ve diplomalı bir Tıp Doktoru/Fizyoterapist olduğumu kabul ediyorum.',
+  kvPost: 'Bu grafi ve girilmişse yaş ile cinsiyetin çevrimiçi analiz için uygulama sunucusu üzerinden Google Gemini’ye gönderilmesine yetkim olduğunu doğruluyor ve bu aktarımı onaylıyorum.',
   kvWarn: 'Devam etmek için lütfen gizlilik bildirimini kabul edin.',
   modalTitle: 'Kişisel Verilerin Korunması',
   modalClose: 'Kapat',
-  modalAccept: 'Kabul Et ve Kapat',
   kvBody: `<h3>KİŞİSEL VERİLERİN KORUNMASI BİLDİRİMİ</h3>
-<p><strong>CobbAI</strong> ("Platform"), 6698 sayılı Kişisel Verilerin Korunması Kanunu (KVKK) kapsamında veri sorumlusu sıfatıyla hareket etmektedir.</p>
 <h4>1. İşlenen Veriler</h4>
-<p>Platform'a yüklediğiniz X-ray görüntüleri ve isteğe bağlı demografik bilgiler (yaş, cinsiyet) yalnızca yapay zeka tabanlı analiz amacıyla işlenmektedir. Görüntüler sunucularımızda kalıcı olarak depolanmamakta; analiz tamamlandıktan sonra imha edilmektedir.</p>
+<p>Otomatik ve manuel Cobb ölçümleri tarayıcıda yapılır. Bu işlemler için grafi sunucuya gönderilmez.</p>
 <h4>2. Veri İşleme Amacı</h4>
 <ul>
   <li>Cobb açısı ve Meary açısı hesaplama</li>
-  <li>Klinik öneri oluşturma (SRS/SOSORT 2024 kılavuzları)</li>
-  <li>Platform kalitesinin iyileştirilmesi (anonim, toplu istatistik)</li>
+  <li>Klinik öneri oluşturma (SRS/SOSORT kılavuzları)</li>
 </ul>
 <h4>3. Üçüncü Taraf Hizmetler</h4>
-<p>Görüntü analizi Google Gemini API aracılığıyla gerçekleştirilmektedir. Google'ın gizlilik politikası geçerlidir: <em>policies.google.com/privacy</em>. Görüntü verileri yalnızca API isteği süresince aktarılmakta olup Google tarafından model eğitiminde kullanılmamaktadır.</p>
+<p>Onam verip çevrimiçi analizi başlattığınızda grafi ve girilmişse yaş ve cinsiyet, uygulama sunucusu üzerinden Google Gemini ile paylaşılabilir. Görüntüdeki kimlik bilgilerini önceden kaldırın.</p>
 <h4>4. Veri Güvenliği</h4>
-<p>Tüm iletişim TLS 1.3 ile şifrelenmektedir. Görüntüler base64 formatında API'ye iletilmekte ve işlem sonrasında belleğe alınmamaktadır.</p>
+<p>Tarayıcıdaki arşiv ve indirilen proje dosyaları uygulama tarafından şifrelenmez. Proje dosyalarında grafi de bulunur. Dosyaları ve cihazı koruyun.</p>
 <h4>5. KVKK Kapsamındaki Haklarınız</h4>
 <ul>
   <li>Kişisel verilerinizin işlenip işlenmediğini öğrenme</li>
@@ -253,9 +247,7 @@ const tr: Translations = {
 </ul>
 <h4>6. Mesleki Sorumluluk Beyanı</h4>
 <p>Bu platformu kullanarak lisanslı ve diplomalı bir Tıp Doktoru veya Fizyoterapist olduğunuzu beyan etmekteysiniz. CobbAI, klinik tanı aracı değil, <strong>karar destek sistemidir</strong>. Tüm klinik kararlar yetkili sağlık profesyoneli tarafından verilmelidir.</p>
-<h4>7. İletişim</h4>
-<p>KVKK kapsamındaki talepleriniz için: <em>cobbai.vercel.app</em> üzerinden iletişime geçebilirsiniz.</p>
-<p><em>Son güncelleme: 2025</em></p>`,
+<p><em>Son güncelleme · 2026</em></p>`,
   iosMsg: 'Safari → Paylaş □↑ → "Ana Ekrana Ekle"',
   sevS: {
     normal: 'Normal',
@@ -293,7 +285,7 @@ const tr: Translations = {
   dl5: 'DOĞRULAMA',
   dn1: 'X-ray Skolyoz', ds1: 'Cobb açısı · AP görünüm',
   dn2: 'X-ray Pes Planus', ds2: 'Meary açısı · Lateral görünüm',
-  dn3: 'Skolyoz Egzersizleri', ds3: 'Schroth · 13 egzersiz',
+  dn3: 'Skolyoz Egzersizleri', ds3: 'Nefes ve duruş · 60 sn',
   dn4: 'Pes Planus Egzersizleri', ds4: 'SFE · 15 egzersiz',
   dn5: 'Skolyoz Nedir?', ds5: 'Hekimler için',
   dn6: 'Pes Planus Nedir?', ds6: 'Hekimler için',
@@ -343,11 +335,11 @@ const tr: Translations = {
 
 const en: Translations = {
   badge: '🦴 AI Analysis',
-  aiChip: 'AI · SRS/SOSORT 2024',
+  aiChip: 'AI · SRS/SOSORT',
   forDoctors: 'FOR PHYSICIANS & PHYSIOTHERAPISTS',
   titleS: 'X-Ray <em>Scoliosis</em> Analysis',
   titleF: 'X-Ray <em>Pes Planus</em> Analysis',
-  subS: 'Cobb Angle · AP View · SRS/SOSORT 2024',
+  subS: 'Cobb Angle · AP View · SRS/SOSORT',
   subF: 'Meary Angle · Lateral View · Weight-Bearing',
   tagline: 'AI-assisted diagnostic tool for physicians and physiotherapists · Exercise programs and patient guides',
   pLbl: 'PATIENT',
@@ -365,7 +357,7 @@ const en: Translations = {
   uIcoS: '🦴',
   uIcoF: '🦶',
   changBtn: '↺ Change',
-  abtnS: 'Calculate Cobb Angle →',
+  abtnS: 'Online analysis with Gemini →',
   abtnF: 'Analyze Pes Planus →',
   resLbl: 'ANALYSIS RESULT',
   emptyMsg: 'Upload an X-ray and start analysis',
@@ -389,7 +381,7 @@ const en: Translations = {
   sandersC: '1-2: Pre-peak → highest risk<br>3-4: Peak growth → active brace<br>5-6: Slowing → reduce<br>7-8: Complete → discontinue',
   orthoTitle: 'RECOMMENDED ORTHOTICS & FOOTWEAR',
   imgTitle: 'IMAGING INDICATIONS',
-  discFinal: '⚕ These recommendations are based on SRS/SOSORT 2024 guidelines. All clinical decisions require evaluation by a <strong>Physical Medicine & Rehabilitation Specialist</strong>.',
+  discFinal: '⚕ These recommendations are based on SRS/SOSORT guidelines. All clinical decisions require evaluation by a <strong>Physical Medicine & Rehabilitation Specialist</strong>.',
   refTitle: 'Reference',
   sr1: 'Normal', sd1: 'No clinical scoliosis.',
   sr2: 'Mild', sd2: 'Exercise, 4-6 month follow-up.',
@@ -400,31 +392,27 @@ const en: Translations = {
   fr3: 'Moderate', fd3: 'UCBL + physiotherapy.',
   fr4: 'Severe', fd4: 'AFO/UCBL, surgery.',
   es1: 'Scoliosis Exercise Program',
-  es2: 'Schroth · 13 exercises · TR/EN',
+  es2: 'Breathing break · TR',
   ef1: 'Pes Planus Exercise Program',
   ef2: 'SFE · 15 exercises · TR/EN',
-  footerTxt: 'CobbAI © 2025 · SRS/SOSORT 2024 · ⚕ Not medical advice · cobbai.vercel.app',
-  kvPre: 'I have read and agree: ',
+  footerTxt: 'CobbAI © 2025 · SRS/SOSORT · ⚕ Not medical advice · cobbai.vercel.app',
   kvLink: 'Personal Data Protection Notice',
-  kvPost: '. I consent to my image being processed solely for analysis. I confirm I am a licensed and qualified Medical Doctor or Physiotherapist.',
+  kvPost: 'I am authorized and agree to send this image and optional age and sex to Google Gemini through the application server for online analysis.',
   kvWarn: 'Please accept the privacy notice to continue.',
   modalTitle: 'Personal Data Protection',
   modalClose: 'Close',
-  modalAccept: 'Accept & Close',
   kvBody: `<h3>PERSONAL DATA PROTECTION NOTICE</h3>
-<p><strong>CobbAI</strong> ("Platform") acts as the data controller under applicable data protection regulations.</p>
 <h4>1. Data Processed</h4>
-<p>X-ray images uploaded to the Platform and optional demographic data (age, gender) are processed solely for AI-based analysis. Images are not permanently stored on our servers and are destroyed after analysis is complete.</p>
+<p>Automatic and manual Cobb measurements run in the browser and keep the image on this device.</p>
 <h4>2. Purpose of Processing</h4>
 <ul>
   <li>Cobb angle and Meary angle calculation</li>
-  <li>Clinical recommendation generation (SRS/SOSORT 2024 guidelines)</li>
-  <li>Platform quality improvement (anonymous, aggregated statistics)</li>
+  <li>Clinical recommendation generation (SRS/SOSORT guidelines)</li>
 </ul>
 <h4>3. Third-Party Services</h4>
-<p>Image analysis is performed via the Google Gemini API. Google's privacy policy applies: <em>policies.google.com/privacy</em>. Image data is only transmitted during the API request and is not used by Google for model training.</p>
+<p>Starting online analysis with consent can send the image and optional age and gender through the application server to Google Gemini. Remove identifying information from the image first.</p>
 <h4>4. Data Security</h4>
-<p>All communications are encrypted with TLS 1.3. Images are transmitted to the API in base64 format and are not retained in memory after processing.</p>
+<p>The app does not encrypt the browser archive or downloaded projects. Projects include the image. Protect these files and the device.</p>
 <h4>5. Your Rights</h4>
 <ul>
   <li>Right to know whether your personal data is being processed</li>
@@ -435,7 +423,7 @@ const en: Translations = {
 </ul>
 <h4>6. Professional Responsibility Declaration</h4>
 <p>By using this platform, you declare that you are a licensed and qualified Medical Doctor or Physiotherapist. CobbAI is a <strong>clinical decision support tool</strong>, not a diagnostic tool. All clinical decisions must be made by a qualified healthcare professional.</p>
-<p><em>Last updated: 2025</em></p>`,
+<p><em>Last updated · 2026</em></p>`,
   iosMsg: 'Safari → Share □↑ → "Add to Home Screen"',
   sevS: {
     normal: 'Normal',
@@ -473,7 +461,7 @@ const en: Translations = {
   dl5: 'VALIDATION',
   dn1: 'X-ray Scoliosis', ds1: 'Cobb angle · AP view',
   dn2: 'X-ray Pes Planus', ds2: 'Meary angle · Lateral view',
-  dn3: 'Scoliosis Exercises', ds3: 'Schroth · 13 exercises',
+  dn3: 'Scoliosis Exercises', ds3: 'Breathing break · TR',
   dn4: 'Pes Planus Exercises', ds4: 'SFE · 15 exercises',
   dn5: 'What is Scoliosis?', ds5: 'For physicians',
   dn6: 'What is Pes Planus?', ds6: 'For physicians',
@@ -523,11 +511,11 @@ const en: Translations = {
 
 const ar: Translations = {
   badge: '🦴 تحليل الذكاء الاصطناعي',
-  aiChip: 'AI · SRS/SOSORT 2024',
+  aiChip: 'AI · SRS/SOSORT',
   forDoctors: 'للأطباء وأخصائيي العلاج الطبيعي',
   titleS: 'تحليل الجنف بالأشعة السينية <em>Scoliosis</em>',
   titleF: 'تحليل القدم المسطحة بالأشعة السينية <em>Pes Planus</em>',
-  subS: 'زاوية كوب · عرض AP · SRS/SOSORT 2024',
+  subS: 'زاوية كوب · عرض AP · SRS/SOSORT',
   subF: 'زاوية ميري · عرض جانبي · أثناء حمل الوزن',
   tagline: 'أداة مساعدة للتشخيص للأطباء وأخصائيي العلاج الطبيعي · برامج تمارين وأدلة للمرضى',
   pLbl: 'المريض',
@@ -545,7 +533,7 @@ const ar: Translations = {
   uIcoS: '🦴',
   uIcoF: '🦶',
   changBtn: '↺ تغيير',
-  abtnS: 'احسب زاوية كوب →',
+  abtnS: 'تحليل عبر الإنترنت باستخدام Gemini →',
   abtnF: 'حلل القدم المسطحة →',
   resLbl: 'نتيجة التحليل',
   emptyMsg: 'قم بتحميل أشعة سينية وابدأ التحليل',
@@ -569,7 +557,7 @@ const ar: Translations = {
   sandersC: '1-2: قبل الذروة → أعلى خطر<br>3-4: ذروة النمو → دعامة نشطة<br>5-6: يتباطأ → تقليل<br>7-8: مكتمل → إيقاف',
   orthoTitle: 'الدعامات والأحذية الموصى بها',
   imgTitle: 'مؤشرات التصوير الإضافي',
-  discFinal: '⚕ تستند هذه التوصيات إلى إرشادات SRS/SOSORT 2024. تتطلب جميع القرارات السريرية تقييم <strong>أخصائي الطب الطبيعي وإعادة التأهيل</strong>.',
+  discFinal: '⚕ تستند هذه التوصيات إلى إرشادات SRS/SOSORT. تتطلب جميع القرارات السريرية تقييم <strong>أخصائي الطب الطبيعي وإعادة التأهيل</strong>.',
   refTitle: 'المرجع',
   sr1: 'طبيعي', sd1: 'لا جنف سريري.',
   sr2: 'خفيف', sd2: 'تمارين، متابعة 4-6 أشهر.',
@@ -580,31 +568,27 @@ const ar: Translations = {
   fr3: 'متوسط', fd3: 'UCBL + علاج طبيعي.',
   fr4: 'شديد', fd4: 'AFO/UCBL، جراحة.',
   es1: 'برنامج تمارين الجنف',
-  es2: 'سكروث · 13 تمريناً · TR/EN',
+  es2: 'استراحة تنفس · TR',
   ef1: 'برنامج تمارين القدم المسطحة',
   ef2: 'SFE · 15 تمريناً · TR/EN',
-  footerTxt: 'CobbAI © 2025 · SRS/SOSORT 2024 · ⚕ ليس نصيحة طبية · cobbai.vercel.app',
-  kvPre: 'قرأت وأوافق على: ',
+  footerTxt: 'CobbAI © 2025 · SRS/SOSORT · ⚕ ليس نصيحة طبية · cobbai.vercel.app',
   kvLink: 'إشعار حماية البيانات الشخصية',
-  kvPost: '. أوافق على معالجة صورتي لأغراض التحليل فقط. أقر بأنني طبيب أو أخصائي علاج طبيعي مرخص.',
+  kvPost: 'أنا مخول وأوافق على إرسال هذه الصورة والعمر والجنس إن أدخلا إلى Google Gemini عبر خادم التطبيق للتحليل عبر الإنترنت.',
   kvWarn: 'يرجى قبول إشعار الخصوصية للمتابعة.',
   modalTitle: 'حماية البيانات الشخصية',
   modalClose: 'إغلاق',
-  modalAccept: 'قبول وإغلاق',
   kvBody: `<h3>إشعار حماية البيانات الشخصية</h3>
-<p><strong>CobbAI</strong> ("المنصة") تعمل بوصفها المتحكم في البيانات وفقاً للوائح حماية البيانات المعمول بها.</p>
 <h4>1. البيانات المعالَجة</h4>
-<p>تتم معالجة صور الأشعة السينية المحملة على المنصة والبيانات الديموغرافية الاختيارية (العمر، الجنس) فقط لأغراض التحليل بالذكاء الاصطناعي. لا تُخزَّن الصور بشكل دائم على خوادمنا وتُمحى بعد اكتمال التحليل.</p>
+<p>يتم القياس التلقائي واليدوي لزاوية كوب في المتصفح وتبقى الصورة على الجهاز.</p>
 <h4>2. غرض المعالجة</h4>
 <ul>
   <li>حساب زاوية كوب وزاوية ميري</li>
-  <li>توليد التوصيات السريرية (إرشادات SRS/SOSORT 2024)</li>
-  <li>تحسين جودة المنصة (إحصاءات مجمعة مجهولة الهوية)</li>
+  <li>توليد التوصيات السريرية (إرشادات SRS/SOSORT)</li>
 </ul>
 <h4>3. خدمات الطرف الثالث</h4>
-<p>يتم إجراء تحليل الصور عبر Google Gemini API. تنطبق سياسة خصوصية Google: <em>policies.google.com/privacy</em>. لا تُستخدم بيانات الصور من قِبل Google لتدريب النماذج.</p>
+<p>عند بدء التحليل عبر الإنترنت بعد الموافقة، قد يتم إرسال الصورة والعمر والجنس إن توفرا عبر خادم التطبيق إلى Google Gemini. أزل بيانات الهوية من الصورة أولاً.</p>
 <h4>4. أمان البيانات</h4>
-<p>تُشفَّر جميع الاتصالات بـ TLS 1.3. تُرسَل الصور إلى واجهة برمجة التطبيقات بصيغة base64 ولا تُحتجز في الذاكرة بعد المعالجة.</p>
+<p>لا يشفر التطبيق أرشيف المتصفح أو ملفات المشاريع المنزّلة. تتضمن المشاريع الصورة. احمِ الملفات والجهاز.</p>
 <h4>5. حقوقك</h4>
 <ul>
   <li>الحق في معرفة ما إذا كانت بياناتك الشخصية تُعالَج</li>
@@ -615,7 +599,7 @@ const ar: Translations = {
 </ul>
 <h4>6. إقرار المسؤولية المهنية</h4>
 <p>باستخدام هذه المنصة، تُقر بأنك طبيب أو أخصائي علاج طبيعي مرخص ومؤهل. CobbAI هي <strong>أداة دعم القرار السريري</strong> وليست أداة تشخيص. جميع القرارات السريرية يجب أن يتخذها متخصص رعاية صحية مؤهل.</p>
-<p><em>آخر تحديث: 2025</em></p>`,
+<p><em>آخر تحديث · 2026</em></p>`,
   iosMsg: 'Safari → مشاركة □↑ → "إضافة إلى الشاشة الرئيسية"',
   sevS: {
     normal: 'طبيعي',
@@ -653,7 +637,7 @@ const ar: Translations = {
   dl5: 'التحقق',
   dn1: 'أشعة الجنف', ds1: 'زاوية كوب · عرض AP',
   dn2: 'أشعة القدم المسطحة', ds2: 'زاوية ميري · عرض جانبي',
-  dn3: 'تمارين الجنف', ds3: 'سكروث · 13 تمريناً',
+  dn3: 'تمارين الجنف', ds3: 'استراحة تنفس · TR',
   dn4: 'تمارين القدم المسطحة', ds4: 'SFE · 15 تمريناً',
   dn5: 'ما هو الجنف؟', ds5: 'للأطباء',
   dn6: 'ما هي القدم المسطحة؟', ds6: 'للأطباء',

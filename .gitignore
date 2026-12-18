@@ -18,6 +18,8 @@ node_modules/
 
 # Test coverage
 coverage/
+test-results/
+playwright-report/
 
 # Editor
 .vscode/

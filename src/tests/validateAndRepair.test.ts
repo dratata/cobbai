@@ -75,6 +75,35 @@ function makeValidResult(curves: CurveResult[]): SpineAnalysisResult {
 
 describe('safeParseSpineResult — repairCurve', () => {
 
+  it('rejects subpixel geometry and coincident endplates on the actual image',()=>{
+    const size={naturalWidth:100,naturalHeight:200};
+    const tiny=makeCurve({upper_corners:undefined,upper_line:makeLine(.2,.3,.205,.3)});
+    expect(safeParseSpineResult(makeValidResult([tiny]),size)).toBeNull();
+    const duplicate=makeCurve({upper_corners:undefined,lower_corners:undefined});
+    duplicate.lower_line=duplicate.upper_line;
+    expect(safeParseSpineResult(makeValidResult([duplicate]),size)).toBeNull();
+  });
+  it('resolves a lower corner pair without swapping the upper line into its placeholder',()=>{
+    const mixed=makeCurve({lower_line:undefined,upper_corners:undefined,manually_corrected:true});
+    const parsed=safeParseSpineResult(makeValidResult([mixed]),{naturalWidth:100,naturalHeight:200});
+    expect(parsed?.result.curves[0].upper_line).toEqual(mixed.upper_line);
+    expect(parsed?.result.curves[0].manually_corrected).toBeUndefined();
+  });
+  it('ignores all curves on an invalid image',()=>{
+    const result=safeParseSpineResult({is_valid_xray:false,curves:[null]},{naturalWidth:100,naturalHeight:200});
+    expect(result?.result.curves).toEqual([]);
+  });
+  it('rejects incomplete corners before geometry can dereference them', () => {
+    const malformed = { ...makeCurve(), lower_corners: { ul:[0.2, 0.6], ur:[0.5, 0.7] } };
+    expect(safeParseSpineResult({ ...makeValidResult([]), curves:[malformed] })).toBeNull();
+  });
+
+  it('rejects non-finite corner coordinates', () => {
+    const curve = makeCurve();
+    curve.lower_corners = { ...curve.lower_corners!, ll:[NaN, 0.6] };
+    expect(safeParseSpineResult(makeValidResult([curve]))).toBeNull();
+  });
+
   it('clamps out-of-range coordinates to [0, 1]', () => {
     // isValidNormLine tolerates up to ±0.05 overshoot; we test within that range
     // so validation passes but clamp still runs (e.g. -0.03 → 0, 1.03 → 1)
@@ -168,8 +197,7 @@ describe('normaliseCurveEndplates — corner preference', () => {
     expect(tilt).toBeGreaterThan(0.01);
   });
 
-  it('keeps direct line when it is more tilted than corners (no slope data)', () => {
-    // With upper_slope_deg=0 lower_slope_deg=0 → hasSlopes=false → applyAISlope skipped
+  it('uses detected corners even if the direct line is more tilted', () => {
     const curve = makeCurve({
       upper_line: makeLine(0.25, 0.24, 0.55, 0.20),  // tilt = 0.04 (good)
       upper_slope_deg: 0,
@@ -180,7 +208,6 @@ describe('normaliseCurveEndplates — corner preference', () => {
       },
     });
     const fixed = normaliseCurveEndplates(curve);
-    // With hasSlopes=false, corner base wins but slope is NOT applied → exact corner y values
     expect(fixed.upper_line.x1).toBeCloseTo(0.25, 4);
     expect(fixed.upper_line.x2).toBeCloseTo(0.55, 4);
     const tilt = Math.abs(fixed.upper_line.y2 - fixed.upper_line.y1);
@@ -194,20 +221,14 @@ describe('normaliseCurveEndplates — corner preference', () => {
     expect(fixed.upper_line.y1).toBeCloseTo(0.20, 4);
   });
 
-  it('applies AI slope when slope data is provided', () => {
-    // upper_slope_deg = -8.5° → line should tilt left-up to right-down at that angle
-    const curve = makeCurve({
-      upper_corners: { ul:[0.25,0.22], ur:[0.55,0.22], ll:[0.25,0.27], lr:[0.55,0.27] },
-      upper_slope_deg: -8.5,  // non-zero → applyAISlope fires
-      lower_slope_deg: 19.5,
+  it('does not rotate detected corners to agree with a conflicting slope estimate',()=>{
+    const curve=makeCurve({
+      upper_corners:{ul:[0.25,0.22],ur:[0.55,0.22],ll:[0.25,0.27],lr:[0.55,0.27]},
+      upper_slope_deg:-8.5,lower_slope_deg:19.5,
     });
-    const fixed = normaliseCurveEndplates(curve);
-    const slopeRad = -8.5 * Math.PI / 180;
-    const halfDx = (0.55 - 0.25) / 2;
-    const expectedDy = 2 * halfDx * Math.tan(slopeRad); // y2 - y1 from slope
-    const actualDy   = fixed.upper_line.y2 - fixed.upper_line.y1;
-    expect(actualDy).toBeCloseTo(expectedDy, 3);
+    expect(normaliseCurveEndplates(curve).upper_line).toEqual(makeLine(.25,.22,.55,.22));
   });
+
 
 });
 

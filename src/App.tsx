@@ -6,11 +6,22 @@
 import React, { lazy, useEffect, useRef, useCallback, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useMeasurementStore, selectCanAnalyze } from '@/store/measurementStore';
-import { processSpineResult } from '@/lib/cobbCalculation';
+import { classifyCobb, processSpineResult } from '@/lib/cobbCalculation';
 import { safeParseSpineResult, safeParseFootResult } from '@/lib/validateAIResponse';
-import { analyseImageQuality, preprocessXray, autoCropBlackBorders, normalizeExifOrientation } from '@/lib/imagePreprocessing';
-import { hashBase64, getCachedResult, setCachedResult, saveTrackEntry, clearAllCache, clearTrackingHistory, clearAllLocalData } from '@/lib/imageCache';
+import { localSpineImage, analyseImageQuality, preprocessXray, autoCropBlackBorders, normalizeExifOrientation } from '@/lib/imagePreprocessing';
+import { hashBase64, getCachedResult, setCachedResult, clearAllCache, clearTrackingHistory, clearAllLocalData } from '@/lib/imageCache';
 import { getT } from '@/lib/i18n';
+import { getWorkflowCopy } from '@/lib/workflowCopy';
+import { WorkflowGuide } from '@/components/WorkflowGuide/WorkflowGuide';
+import StudyArchive from '@/components/StudyArchive/StudyArchive';
+import ProjectControls from '@/components/ProjectControls/ProjectControls';
+import { getProjectCopy } from '@/lib/projectCopy';
+import { completeManualMeasurements, MAX_MANUAL_MEASUREMENTS } from '@/lib/manualWorkspace';
+import { useLocalCobb } from '@/lib/useLocalCobb';
+import { endPoints } from '@/lib/localCobb';
+import { localCopy,localReview,LocalPanel,LocalOverlay } from '@/components/LocalCobb';
+import { MAX_PROJECT_BYTES,parseMeasurementProject,verifyProjectImage } from '@/lib/measurementProject';
+import type { StudyDraft } from '@/lib/studyArchive';
 import { SafeSuspense } from '@/components/ErrorBoundary/ErrorBoundary';
 import CobbAILogo    from '@/components/CobbAILogo';
 import AILoadingScreen from '@/components/AILoadingScreen';
@@ -33,6 +44,7 @@ import { Sidebar }       from '@/components/Sidebar/Sidebar';
 import { LandingScreen } from '@/components/LandingScreen/LandingScreen';
 import { ConsentModal }  from '@/components/ConsentModal/ConsentModal';
 import { PatientBar }    from '@/components/PatientBar/PatientBar';
+import { ClinicalReview } from '@/components/ClinicalReview';
 import { ImageControls } from '@/components/ImageControls/ImageControls';
 
 
@@ -81,8 +93,12 @@ const App: React.FC = () => {
     language:          s.language,
     lightMode:         s.lightMode,
     loadedImage:       s.loadedImage,
+    imageRevision:     s.imageRevision,
+    manualWorkspace:   s.manualWorkspace,
     modality:          s.modality,
     patientAge:        s.patientAge,
+    patientCode:       s.patientCode,
+    examDate:          s.examDate,
     patientGender:     s.patientGender,
     processedSpine:    s.processedSpine,
     qualityReport:     s.qualityReport,
@@ -96,6 +112,7 @@ const App: React.FC = () => {
     addToHistory:      s.addToHistory,
     resetControls:     s.resetControls,
     resetImage:        s.resetImage,
+    resetAll:          s.resetAll,
     setAnalyzeError:   s.setAnalyzeError,
     setAnalyzing:      s.setAnalyzing,
     setConsent:        s.setConsent,
@@ -104,8 +121,10 @@ const App: React.FC = () => {
     setFootResult:     s.setFootResult,
     setLanguage:       s.setLanguage,
     setLoadedImage:    s.setLoadedImage,
+    setManualWorkspace:s.setManualWorkspace,
     setModality:       s.setModality,
     setPatient:        s.setPatient,
+    setEncounter:      s.setEncounter,
     setPreprocessing:  s.setPreprocessing,
     setQualityReport:  s.setQualityReport,
     setShowComparison: s.setShowComparison,
@@ -117,6 +136,18 @@ const App: React.FC = () => {
   })));
   const canAnalyze = useMeasurementStore(selectCanAnalyze);
   const t          = getT(language);
+  const workflow = getWorkflowCopy(language);
+  const projectText=getProjectCopy(language);
+  const local=useLocalCobb(store.modality==='spine'?store.loadedImage:null,store.qualityReport);
+  const localText=localCopy[language];
+  const detected=local.result?.status==='ready'?local.result.detection:null;
+  const [stacked,setStacked]=useState(()=>window.matchMedia('(max-width: 900px)').matches);
+  useEffect(()=>{
+    const query=window.matchMedia('(max-width: 900px)');
+    const sync=()=>setStacked(query.matches);
+    query.addEventListener('change',sync);
+    return ()=>query.removeEventListener('change',sync);
+  },[]);
 
   const fileRef         = useRef<HTMLInputElement>(null);
   const imgRef          = useRef<HTMLImageElement>(null);
@@ -129,6 +160,9 @@ const App: React.FC = () => {
   const handleFileRef   = useRef<(f: File) => void>(() => {});
   // Fix 3 (Race Condition): unique symbol per analysis run; guards catch/finally
   const analysisIdRef   = useRef<symbol | null>(null);
+  const uploadIdRef = useRef<symbol | null>(null);
+  const pendingManualProjectRef=useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 429 retry counter — reset to 0 on each user-initiated analysis
   const retryCountRef   = useRef(0);
   const MAX_AUTO_RETRIES = 3;
@@ -136,7 +170,10 @@ const App: React.FC = () => {
   const [selectedCurveIdx, setSelectedCurveIdx]   = useState(0);
   const [showPrivacy, setShowPrivacy]             = useState(false);
   const [isManualMode, setIsManualMode]           = useState(false);
+  const [replacementError,setReplacementError]=useState('');
   const [manualCobb, setManualCobb]               = useState<number | null>(null);
+  const [manualReportSnapshot,setManualReportSnapshot]=useState<string|null>(null);
+  const [projectError,setProjectError]=useState('');
   const [showValidation, setShowValidation]       = useState(false);
   const [analyzeBtnPressed, setAnalyzeBtnPressed] = useState(false);
   const [uiToast, setUiToast]                     = useState<string | null>(null);
@@ -144,11 +181,84 @@ const App: React.FC = () => {
   // Prevents rapid-fire clicking that would burn API tokens.
   const [cooldownSec, setCooldownSec] = useState(0);
   const cooldownRef  = useRef<ReturnType<typeof setInterval> | null>(null);
-  // GPT patch: KVKK React state (localStorage stays in sync)
-  const [kvkkAccepted, setKvkkAccepted] = useState(() => { try { return localStorage.getItem('cobbai_kvkk') === '1'; } catch { return false; } });
+  // Online permission belongs only to the current image and patient.
+  const [onlineConsent,setOnlineConsent]=useState<string|null>(null);
+  const scope=JSON.stringify([store.imageRevision,store.modality,store.patientCode,store.examDate,store.patientAge,store.patientGender]);
+  const kvkkAccepted=onlineConsent===scope;
+  useEffect(()=>{setOnlineConsent(null)},[scope]);
   const [sidebarOpen, setSidebarOpen]   = useState(false);
 
+  const cancelAnalysis = useCallback(() => {
+    analysisIdRef.current = null;
+    abortRef.current?.abort();
+    analyzingRef.current = false;
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    useMeasurementStore.getState().setAnalyzing(false);
+  }, []);
+
+  const openManualTool = () => {
+    // A scheduled retry belongs to the previous automated workflow.
+    cancelAnalysis();
+    store.setAnalyzeError(null);
+    setManualCobb(null);
+    setIsManualMode(true);
+  };
+
+  const points=detected?endPoints(detected.bodies,detected.upper,detected.lower):null;
+  const previous=points&&store.manualWorkspace.measurements.find(m=>m.origin==='local'&&
+    m.points.length===4&&m.points.every((p,i)=>p.x===points[i].x&&p.y===points[i].y));
+  const reviewLocal = () => {
+    if(!points||!detected)return;
+    const {measurements}=store.manualWorkspace;
+    if(previous){
+      store.setManualWorkspace({measurements,activeId:previous.id});
+    }else{
+      const keep=measurements.length===1&&!measurements[0].points.length ? [] : measurements;
+      if(keep.length>=MAX_MANUAL_MEASUREMENTS)return;
+      const base='Cobb · '+localText.source;
+      let label=base,n=1;
+      while(keep.some(m=>m.label===label))label=base+' '+(++n);
+      const id=crypto.randomUUID();
+      store.setManualWorkspace({activeId:id,measurements:[...keep,{id,label,origin:'local',points,localReview:localReview(detected)}]});
+    }
+    openManualTool();
+  };
+
+  // A result belongs to the exact image and patient context that requested it.
+  useEffect(() => {
+    cancelAnalysis();
+    setManualReportSnapshot(null);
+    setProjectError('');
+    setReplacementError('');
+    setSelectedCurveIdx(0);
+    setShowValidation(false);
+    setCooldownSec(0);
+    if (cooldownRef.current) clearInterval(cooldownRef.current);
+  }, [store.loadedImage, store.modality, store.patientAge, store.patientGender, language, cancelAnalysis]);
+
+  useEffect(()=>{
+    setIsManualMode(pendingManualProjectRef.current);
+    pendingManualProjectRef.current=false;
+    setManualCobb(null);
+  },[store.loadedImage,store.modality]);
+
+  useEffect(() => () => {
+    uploadIdRef.current = null;
+    analysisIdRef.current = null;
+    abortRef.current?.abort();
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+  }, []);
+
   // Cleanup cooldown interval on unmount
+  useEffect(() => {
+    if (!kvkkAccepted) cancelAnalysis();
+  }, [kvkkAccepted, cancelAnalysis]);
+
+  useEffect(() => {
+    uploadIdRef.current = null;
+    useMeasurementStore.getState().setPreprocessing(false);
+  }, [store.modality]);
+
   useEffect(() => () => { if (cooldownRef.current) clearInterval(cooldownRef.current); }, []);
 
   // Clear stale cache entries on mount — ensures old hash-collision results
@@ -173,15 +283,23 @@ const App: React.FC = () => {
 
   // ── File upload ──────────────────────────────────────────────
   const handleFile = useCallback(async (file: File) => {
-    if (!file.type.startsWith('image/')) {
-      const lang = useMeasurementStore.getState().language;
-      store.setAnalyzeError(
-        lang === 'tr' ? 'Lütfen bir görüntü dosyası yükleyin (JPEG veya PNG).' :
-        lang === 'ar' ? 'يرجى تحميل ملف صورة (JPEG أو PNG).' :
-        'Please upload an image file (JPEG or PNG).'
-      );
+    const state=useMeasurementStore.getState();
+    if(state.isAnalyzing||state.isPreprocessing||state.showReport)return;
+    const fail=state.loadedImage?setReplacementError:store.setAnalyzeError;
+    setReplacementError('');
+    const messages = getWorkflowCopy(useMeasurementStore.getState().language);
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      fail(messages.fileType);
       return;
     }
+    if (file.size > 20 * 1024 * 1024) {
+      fail(messages.fileTooLarge);
+      return;
+    }
+    cancelAnalysis();
+    const uploadId = Symbol('upload');
+    uploadIdRef.current = uploadId;
+    store.setAnalyzeError(null);
     store.setPreprocessing(true);
 
     // Fix 2 — Base64 DOM bloat: use URL.createObjectURL() instead of FileReader.
@@ -216,22 +334,15 @@ const App: React.FC = () => {
       });
       const quality = await analyseImageQuality(img);
 
-      // EXIF correction: normalizeExifOrientation now accepts blob: URLs (modern
-      // path uses createImageBitmap from a fetched same-origin Blob; legacy
-      // fallback fetches first 64 KB for EXIF byte parsing).
-      const exifSrc    = await normalizeExifOrientation(blobUrl);
-
-      // autoCrop and preprocessXray both accept any img-loadable URL
-      const croppedSrc = await autoCropBlackBorders(exifSrc, 15, 20);
-
-      const { base64, mimeType, width, height } = await preprocessXray(
-        croppedSrc,
-        { resize: true, histogramStretch: quality.score !== 'good' }
-      );
-
-      // originalBase64 no longer stored — it was the full 7 MB raw base64 that
-      // sat in the store for the entire session. The processed base64 (max 1200 px,
-      // typically 100–300 KB) is all that's needed for API calls and display.
+      const {base64,mimeType,width,height}=store.modality==='spine'
+        ? localSpineImage(img)
+        : await preprocessXray(await autoCropBlackBorders(await normalizeExifOrientation(blobUrl),15,20),
+            {resize:true,histogramStretch:quality.score!=='good'});
+      if (uploadIdRef.current !== uploadId) return;
+      if(state.loadedImage&&!window.confirm(state.language==='tr'
+        ?'Görüntü değiştirildiğinde mevcut çizimler, sonuçlar ve rapor notları silinecek. Devam edilsin mi?'
+        :state.language==='ar'?'سيؤدي استبدال الصورة إلى مسح الرسومات والنتائج والملاحظات. هل تريد المتابعة؟'
+        :'Replacing the image clears drawings, results and report notes. Continue?'))return;
       store.setLoadedImage({ base64, originalBase64: '', mimeType, naturalWidth:width, naturalHeight:height, filename:file.name });
       store.setQualityReport(quality);
       setIsManualMode(false); setManualCobb(null);
@@ -240,20 +351,44 @@ const App: React.FC = () => {
       store.setShowComparison(false);
       store.setShowHistory(false);
     } catch (err) {
+      if (uploadIdRef.current !== uploadId) return;
       const msg = err instanceof Error ? err.message : String(err);
-      store.setAnalyzeError(
+      fail(
         store.language === 'tr' ? 'Görüntü işlenirken bir hata oluştu: ' + msg :
         store.language === 'ar' ? 'حدث خطأ أثناء معالجة الصورة: ' + msg :
         'An error occurred while processing the image: ' + msg
       );
     } finally {
-      store.setPreprocessing(false);
+      if (uploadIdRef.current === uploadId) store.setPreprocessing(false);
       // Always revoke — releases the browser's Blob store reference
       URL.revokeObjectURL(blobUrl);
     }
-  }, [store]);
+  }, [store, cancelAnalysis]);
 
   // Fix 2: Keep handleFileRef pointing to the latest handleFile closure.
+  const handleProjectFile=useCallback(async(file:File)=>{
+    const id=Symbol('project');uploadIdRef.current=id;cancelAnalysis();
+    store.setPreprocessing(true);setProjectError('');
+    try{
+      if(file.size>MAX_PROJECT_BYTES)throw new Error('invalid-project');
+      const project=parseMeasurementProject(await file.text());
+      const image=await verifyProjectImage(project.image);
+      if(uploadIdRef.current!==id)return;
+      if((store.loadedImage||store.patientCode)&&!window.confirm(getProjectCopy(store.language).replace))return;
+      pendingManualProjectRef.current=true;
+      store.setModality('spine');
+      store.setLoadedImage(image);
+      store.setPatient(project.patient.age,project.patient.gender,'');
+      store.setEncounter(project.patient.code,project.patient.date);
+      store.setManualWorkspace(project.workspace);
+      store.setControls(project.adjustments);store.setDoctorNotes(project.notes);
+    }catch{
+      if(uploadIdRef.current===id)setProjectError(getProjectCopy(useMeasurementStore.getState().language).invalid);
+    }finally{
+      if(uploadIdRef.current===id)store.setPreprocessing(false);
+    }
+  },[store,cancelAnalysis]);
+
   // This MUST be at component level — hooks cannot be called inside callbacks.
   // (Previously was accidentally placed inside handleFile's try block → React error #321)
   useEffect(() => { handleFileRef.current = handleFile; }, [handleFile]);
@@ -266,21 +401,32 @@ const App: React.FC = () => {
     const onDrop = (e: DragEvent) => {
       e.preventDefault(); e.stopPropagation();
       if (!e.dataTransfer?.files?.length) return;          // DOM drag, not a file
-      if (useMeasurementStore.getState().loadedImage) return; // image already loaded
+      if (!fileRef.current||useMeasurementStore.getState().loadedImage) return;
       const file = e.dataTransfer.files[0];
-      if (file && file.type.startsWith('image/')) handleFileRef.current(file);
+      if (file) handleFileRef.current(file);
     };
+    const paste=(event:ClipboardEvent)=>{
+      const state=useMeasurementStore.getState();
+      if(!fileRef.current||state.loadedImage||state.isPreprocessing||event.defaultPrevented||
+        (event.target instanceof HTMLElement&&event.target.closest('input,textarea,select,[contenteditable],[role="dialog"]')))return;
+      const file=event.clipboardData?.files[0];
+      if(!file?.type.startsWith('image/'))return;
+      event.preventDefault();
+      handleFileRef.current(file);
+    };
+    window.addEventListener('paste',paste);
     window.addEventListener('dragover', stop);
     window.addEventListener('drop',     onDrop);
     return () => {
       window.removeEventListener('dragover', stop);
+      window.removeEventListener('paste',paste);
       window.removeEventListener('drop',     onDrop);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps — intentionally empty
+  }, []);
 
   // ── Analysis with caching + debounce ─────────────────────────
   const runAnalysis = useCallback(async (forceRefresh = false, _isAutoRetry = false) => {
-    if (!canAnalyze || !store.loadedImage) return;
+    if (!canAnalyze || !store.loadedImage || !kvkkAccepted) return;
     if (analyzingRef.current) return;  // debounce
     analyzingRef.current = true;
 
@@ -304,6 +450,7 @@ const App: React.FC = () => {
     abortRef.current = controller;
 
     const ep = store.modality === 'spine' ? '/api/analyze-spine' : '/api/analyze-foot';
+    let requestTimer: ReturnType<typeof setTimeout> | undefined;
 
     try {
       // ── Check cache first ──────────────────────────────────
@@ -312,16 +459,17 @@ const App: React.FC = () => {
       // returning the stale cached result that used the old demographics.
       if (!forceRefresh) {
         const hash = await hashBase64(store.loadedImage.base64);
+        if (analysisIdRef.current !== analysisId) return;
         const cached = getCachedResult<SpineAnalysisResult>(
           hash, store.modality, store.language,
           store.patientAge, store.patientGender
         );
         if (cached) {
           if (store.modality === 'spine') {
-            const parsed = safeParseSpineResult(cached);
+            const parsed = safeParseSpineResult(cached,store.loadedImage);
             if (parsed) {
               if (analysisIdRef.current !== analysisId) return; // race guard
-              store.setSpineResult(parsed.result, processSpineResult(parsed.result, store.language, store.patientAge, store.patientGender, store.risserStage), parsed.outcome);
+              store.setSpineResult(parsed.result, processSpineResult(parsed.result, store.language, store.patientAge, store.patientGender, store.risserStage, store.loadedImage??undefined), parsed.outcome);
               store.setAnalyzing(false); analyzingRef.current = false;
               return;
             }
@@ -343,10 +491,16 @@ const App: React.FC = () => {
       // headers arrive. A server can send headers immediately but delay the body
       // (streaming / chunked response), leaving the app hung indefinitely.
       // clearTimeout is now called AFTER resp.text() resolves.
-      const timer = setTimeout(() => controller.abort(), 90_000);
+      if (analysisIdRef.current !== analysisId) return;
+      requestTimer = setTimeout(() => controller.abort(), 90_000);
+      // Create a compressed copy only after an explicit analysis request.
+      const apiImage=store.modality==='spine'
+        ? await preprocessXray(`data:${store.loadedImage.mimeType};base64,${store.loadedImage.base64}`,{resize:true,histogramStretch:false})
+        : store.loadedImage;
+      if(analysisIdRef.current!==analysisId||controller.signal.aborted)return;
       const payload: AnalyzeSpineRequest = {
-        imageBase64: store.loadedImage.base64,
-        mimeType:    store.loadedImage.mimeType,
+        imageBase64: apiImage.base64,
+        mimeType:    apiImage.mimeType,
         patientAge:  store.patientAge,
         patientGender: store.patientGender,
         lang:        store.language,
@@ -358,7 +512,8 @@ const App: React.FC = () => {
       // Guard: sunucu bazen JSON değil düz metin döndürebilir (502, 504, cold-start hataları)
       let rawJson: unknown;
       const rawText = await resp.text();
-      clearTimeout(timer); // cleared AFTER body read — covers streaming body hangs
+      clearTimeout(requestTimer);
+      if (analysisIdRef.current !== analysisId) return;
       try {
         rawJson = JSON.parse(rawText);
       } catch {
@@ -395,7 +550,7 @@ const App: React.FC = () => {
               ? `⏳ الخادم مشغول. إعادة المحاولة خلال ${wait} ثوانٍ… (${retryCountRef.current}/${MAX_AUTO_RETRIES})`
               : `⏳ Server busy. Auto-retrying in ${wait} seconds… (${retryCountRef.current}/${MAX_AUTO_RETRIES})`
           );
-          setTimeout(() => {
+          retryTimerRef.current = setTimeout(() => {
             if (analysisIdRef.current === analysisId) {
               analyzingRef.current = false;
               store.setAnalyzeError(null);
@@ -417,7 +572,7 @@ const App: React.FC = () => {
       if (analysisIdRef.current !== analysisId) return;
 
       if (store.modality === 'spine') {
-        const parsed = safeParseSpineResult(rawJson);
+        const parsed = safeParseSpineResult(rawJson,store.loadedImage);
         if (!parsed) {
           store.setAnalyzeError(
             store.language === 'tr' ? 'AI yanıtı geçersiz koordinatlar içeriyor. Lütfen tekrar deneyin.' :
@@ -433,17 +588,13 @@ const App: React.FC = () => {
         } catch (qe) {
           console.warn('[CobbAI] localStorage quota exceeded — result not cached', qe);
         }
+        if (analysisIdRef.current !== analysisId) return;
         store.setSpineResult(
           parsed.result,
-          processSpineResult(parsed.result, store.language, store.patientAge, store.patientGender, store.risserStage),
+          processSpineResult(parsed.result, store.language, store.patientAge, store.patientGender, store.risserStage, store.loadedImage??undefined),
           parsed.outcome
         );
         store.addToHistory({ id: Date.now().toString(), timestamp: new Date().toISOString(), modality:'spine', result: parsed.result, patientAge: store.patientAge, patientGender: store.patientGender });
-        // Save to persistent tracking history
-        const primaryCobb = parsed.result.curves?.[0]?.cobb_angle;
-        if (primaryCobb != null) {
-          saveTrackEntry('spine', { date: new Date().toISOString(), cobb: primaryCobb, source: 'ai', ts: Date.now() });
-        }
       } else {
         const foot = safeParseFootResult(rawJson);
         if (!foot) {
@@ -461,17 +612,16 @@ const App: React.FC = () => {
         } catch (qe) {
           console.warn('[CobbAI] localStorage quota exceeded — foot result not cached', qe);
         }
+        if (analysisIdRef.current !== analysisId) return;
         store.setFootResult(foot);
-        // Save to persistent tracking history
-        if (foot.meary_angle != null) {
-          saveTrackEntry('foot', { date: new Date().toISOString(), meary: foot.meary_angle, source: 'ai', ts: Date.now() });
-        }
       }
     } catch(e) {
       const err = e as Error;
       // Fix 3 guard: skip if a newer analysis has taken over
       if (analysisIdRef.current !== analysisId) return;
-      if (err.name !== 'AbortError') {
+      if (err.name === 'AbortError') {
+        store.setAnalyzeError(getWorkflowCopy(store.language).timeout);
+      } else {
         store.setAnalyzeError(err.message || (
         store.language === 'tr' ? 'Bağlantı zaman aşımına uğradı. Lütfen tekrar deneyin.' :
         store.language === 'ar' ? 'انتهت مهلة الاتصال. يرجى المحاولة مرة أخرى.' :
@@ -479,23 +629,25 @@ const App: React.FC = () => {
       ));
       }
     } finally {
+      clearTimeout(requestTimer);
       // Fix 3 guard: only reset UI state if THIS run is still the active one
       if (analysisIdRef.current === analysisId) {
         store.setAnalyzing(false);
         analyzingRef.current = false;
       }
     }
-  }, [canAnalyze, store]);
+  }, [canAnalyze, store, kvkkAccepted]);
 
   // ── Analyze button wrapper — press feedback + rate limiting ──
   const COOLDOWN_SECS = 10;
   const handleAnalyzeClick = useCallback(async (force = false) => {
-    if (isAnalyzing || cooldownSec > 0) return;
+    if (!canAnalyze || !kvkkAccepted || isAnalyzing || cooldownSec > 0) return;
     setAnalyzeBtnPressed(true);
     const pressTimer = setTimeout(() => setAnalyzeBtnPressed(false), 800);
     await runAnalysis(force);
     clearTimeout(pressTimer);
     setAnalyzeBtnPressed(false);
+    if (!analysisIdRef.current) return;
     // Start cooldown so the user can't spam the API
     setCooldownSec(COOLDOWN_SECS);
     if (cooldownRef.current) clearInterval(cooldownRef.current);
@@ -505,7 +657,7 @@ const App: React.FC = () => {
         return prev - 1;
       });
     }, 1000);
-  }, [isAnalyzing, cooldownSec, runAnalysis]);
+  }, [canAnalyze, kvkkAccepted, isAnalyzing, cooldownSec, runAnalysis]);
 
   // ── Canvas overlay export — HATA 2 FIX ────────────────────────
   // Problem: overlay canvas uses CSS object-fit:contain scaling.
@@ -539,7 +691,7 @@ const App: React.FC = () => {
     ctx.fillStyle = '#00c853';
     ctx.font = `bold ${Math.round(stripH * 0.38)}px monospace`;
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    const cobb = store.spineResult?.curves?.[0]?.cobb_angle;
+    const cobb = store.processedSpine?.processedCurves[0]?.validation.geometryCobb ?? detected?.angle;
     ctx.fillText(
       `  ⚕ CobbAI${cobb != null && isFinite(cobb) ? ' | Cobb: ' + cobb + '°' : ''} | ${new Date().toLocaleDateString('tr-TR')} | cobbai.vercel.app`,
       0, natH - stripH / 2
@@ -564,10 +716,10 @@ const App: React.FC = () => {
     a.download = 'cobbai-' + new Date().toISOString().slice(0, 10) + '.png';
     a.href = dataUrl;
     a.click();
-  }, [store, controls]);
+  }, [store, controls, detected]);
 
   // ── Image filter string — uses granular `controls` selector ──
-  const imgFilter = `brightness(${100 + controls.brightness}%) contrast(${controls.contrast}%)`;
+  const imgFilter = `brightness(${100 + controls.brightness}%) contrast(${controls.contrast}%)${controls.inverted?' invert(1)':''}`;
 
   // ── Derived labels (language aware) ─────────────────────────
   const sidebarLabels = {
@@ -579,9 +731,34 @@ const App: React.FC = () => {
     dnVal:t.dnVal,dsVal:t.dsVal,
   };
 
-  const showResult  = !!(store.spineResult || store.footResult);
-  const hasSpine    = store.modality === 'spine' && !!store.processedSpine;
+  const showResult  = !isManualMode && !!(store.spineResult || store.footResult);
+  const showLocal = !showResult&&!isAnalyzing&&!isManualMode&&!!local.result;
+  const clinicalCurve=store.processedSpine?.processedCurves[0];
+  const clinicalAngle=isManualMode?manualCobb:showLocal?detected?.angle:
+    showResult&&store.processedSpine?.isReliable&&clinicalCurve?.validation.isConsistent?clinicalCurve.cobb_angle:null;
+  const clinicalSource=isManualMode?store.manualWorkspace.measurements.find(m=>m.id===store.manualWorkspace.activeId):
+    showLocal&&detected?[detected.upper,detected.lower]:[clinicalCurve?.upper_line,clinicalCurve?.lower_line];
+  const localPanel=showLocal&&local.result&&store.loadedImage&&<LocalPanel image={store.loadedImage} result={local.result} lang={language} onEdit={reviewLocal}
+    select={local.select} reset={local.reset} onManual={openManualTool} onRetry={local.retry}
+    full={store.manualWorkspace.measurements.length>=MAX_MANUAL_MEASUREMENTS&&!previous}/>;
+  const localActive=store.manualWorkspace.measurements.find(m=>m.id===store.manualWorkspace.activeId&&m.origin==='local');
+  const hasSpine    = !isManualMode && store.modality === 'spine' && !!store.processedSpine;
+  const canEditSpine = hasSpine && !!store.processedSpine?.processedCurves.length;
   const hasFoot     = store.modality === 'foot'  && !!store.footResult;
+  let studyDraft:StudyDraft|null=null;
+  const completeManual=completeManualMeasurements(store.manualWorkspace);
+  if(isManualMode&&completeManual.length){
+    studyDraft={modality:'spine',view:'unknown',metrics:completeManual.map(m=>({label:m.label,value:m.angle,source:m.origin??'manual'}))};
+  }else if(!isManualMode&&store.modality==='spine'&&store.processedSpine&&store.spineResult?.is_valid_xray
+    &&store.processedSpine.processedCurves.every(c=>c.validation.isConsistent)){
+    studyDraft={modality:'spine',view:store.spineResult.view_type,metrics:store.processedSpine.processedCurves.map((curve,index)=>({
+      label:`Cobb ${index+1}: ${curve.upper_vertebra_name}–${curve.lower_vertebra_name}`,
+      value:curve.cobb_angle,source:store.spineResult?.curves[index]?.manually_corrected?'corrected':'ai',
+    }))};
+  }else if(store.modality==='foot'&&store.footResult?.is_valid_xray&&store.footResult.meary_angle!=null){
+    studyDraft={modality:'foot',view:'unknown',side:store.footResult.foot_side==='left'||store.footResult.foot_side==='right'?store.footResult.foot_side:'unknown',metrics:[{label:'Meary',value:store.footResult.meary_angle,source:'ai'}]};
+  }
+  if(studyDraft&&!studyDraft.metrics.length)studyDraft=null;
 
   // ── Render ────────────────────────────────────────────────────
   return (
@@ -597,7 +774,7 @@ const App: React.FC = () => {
 
       {/* Toast notification — auto-dismiss after 2 s */}
       {uiToast && (
-        <div style={{
+        <div role="status" style={{
           position:'fixed', bottom:24, left:'50%', transform:'translateX(-50%)',
           zIndex:99999, background:'#0f2518', border:'1px solid #00c853',
           borderRadius:10, padding:'10px 22px', fontSize:14, fontWeight:600,
@@ -610,15 +787,10 @@ const App: React.FC = () => {
       )}
       <style>{`@keyframes _fadeIn{from{opacity:0;transform:translateX(-50%) translateY(8px)}to{opacity:1;transform:translateX(-50%)}}`}</style>
 
-      {/* KVKK consent modal — opens when user clicks the privacy link */}
+      {/* Viewing the notice never grants permission to send an image. */}
       <ConsentModal
         open={showPrivacy}
         lang={store.language}
-        onAccept={() => {
-          setKvkkAccepted(true);
-          try { localStorage.setItem('cobbai_kvkk', '1'); } catch { /* quota */ }
-          setShowPrivacy(false);
-        }}
         onClose={() => setShowPrivacy(false)}
       />
 
@@ -635,6 +807,8 @@ const App: React.FC = () => {
               className="cobb-hamburger"
               onClick={() => setSidebarOpen(o => !o)}
               aria-label={store.language === 'tr' ? 'Menü' : store.language === 'ar' ? 'القائمة' : 'Menu'}
+              aria-expanded={sidebarOpen}
+              aria-controls="main-sidebar"
               style={{ width:36, height:36, border:'1px solid rgba(255,255,255,.15)', borderRadius:8, background:'transparent', color:'#7a8fa0', fontSize:20, cursor:'pointer', flexShrink:0, alignItems:'center', justifyContent:'center' }}
             >☰</button>
           )}
@@ -688,75 +862,68 @@ const App: React.FC = () => {
             <div className="cobb-content" style={{ minWidth:0 }}>
 
               {/* Hero */}
-              <section style={{ maxWidth:'100%', padding:'1.75rem 1rem 1rem', display:'flex', alignItems:'center', gap:'1.5rem' }}>
+              <section style={{ maxWidth:'100%', padding:'1rem', display:'flex', alignItems:'center', gap:'1.5rem' }}>
                 <div style={{ flex:1 }}>
-                  <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:'.7rem', flexWrap:'wrap' }}>
-                    <span style={{ display:'inline-block', padding:'5px 14px', borderRadius:20, fontSize:12, fontWeight:700, color:'#00c853', background:'rgba(0,200,83,.1)', border:'1px solid rgba(0,200,83,.3)', boxShadow:'0 0 16px rgba(0,200,83,.12)' }}>{t.badge}</span>
-                    <span style={{ display:'inline-flex', alignItems:'center', gap:5, padding:'3px 10px', borderRadius:20, fontSize:11, fontWeight:700, background:'rgba(0,200,83,.08)', border:'1px solid rgba(0,200,83,.2)', color:'#00c853', letterSpacing:'.5px' }}>
-                      <span style={{ width:6, height:6, borderRadius:'50%', background:'#00c853', boxShadow:'0 0 6px #00c853', animation:'_pulse 2s ease infinite' }}/>
-                      {t.aiChip}
-                    </span>
-                    <style>{`@keyframes _pulse{0%,100%{opacity:.6}50%{opacity:1}}`}</style>
-                  </div>
                   <div style={{ fontSize:10, fontWeight:700, letterSpacing:'1.2px', color:'#00c853', opacity:.75, marginBottom:4 }}>{t.forDoctors}</div>
-                  <h1 style={{ fontSize:'clamp(1.8rem,4.5vw,2.6rem)', fontWeight:700, lineHeight:1.2, marginBottom:'.5rem' }}
+                  <h1 style={{ fontSize:'clamp(1.5rem,4vw,2rem)', fontWeight:700, lineHeight:1.2, marginBottom:'.5rem' }}
                     dangerouslySetInnerHTML={{ __html: store.modality==='spine' ? t.titleS : t.titleF }}/>
-                  <p style={{ fontSize:17, color:'#7a8fa0', maxWidth:560 }}>{store.modality==='spine' ? t.subS : t.subF}</p>
-                  <p style={{ fontSize:13, color:'#4a5a6a', maxWidth:560, marginTop:8, borderTop:'1px solid rgba(255,255,255,.06)', paddingTop:8 }}>{t.tagline}</p>
+                  <p style={{ fontSize:17, color:'var(--c-muted)', maxWidth:560 }}>{store.modality==='spine' ? localText.hint : t.subF}</p>
                 </div>
               </section>
+
+              <WorkflowGuide lang={language} hasImage={!!store.loadedImage}
+                hasResult={showResult || manualCobb !== null || (showLocal&&!!detected)}
+                onNewPatient={() => {
+                  if ((store.loadedImage || store.patientCode || store.patientAge || store.patientGender || store.doctorNotes || isPreproc)
+                    && !window.confirm(workflow.newPatientConfirm)) return;
+                  uploadIdRef.current = null;
+                  cancelAnalysis();
+                  store.resetAll();
+                  if (fileRef.current) fileRef.current.value = '';
+                }}
+              />
+
+              <ProjectControls lang={language} image={store.loadedImage} workspace={store.manualWorkspace}
+                code={store.patientCode} date={store.examDate} age={store.patientAge} gender={store.patientGender} notes={store.doctorNotes}
+                brightness={controls.brightness} contrast={controls.contrast} inverted={controls.inverted}
+                enabled={store.modality==='spine'} busy={isAnalyzing||isPreproc} onOpen={handleProjectFile} loadError={projectError}/>
 
               {/* Patient bar */}
               <PatientBar
                 lang={store.language}
                 age={store.patientAge} gender={store.patientGender}
+                code={store.patientCode} date={store.examDate}
+                onCodeChange={code=>store.setEncounter(code,store.examDate)}
+                onDateChange={date=>store.setEncounter(store.patientCode,date)}
                 onAgeChange={v => store.setPatient(v, store.patientGender)}
                 onGenderChange={v => store.setPatient(store.patientAge, v)}
               />
 
-              {/* KVKK consent bar */}
-              <div style={{ maxWidth:'100%', margin:'.6rem 0 0', padding:'0 1rem' }}>
-                <div style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.15)', borderRadius:8, padding:'14px 16px', display:'flex', alignItems:'flex-start', gap:12 }}>
-                  {/* GPT patch: KVKK checkbox — React state (not raw localStorage read in render) */}
-                  <button
-                    onClick={() => {
-                      const next = !kvkkAccepted;
-                      setKvkkAccepted(next);
-                      try {
-                        if (next) localStorage.setItem('cobbai_kvkk', '1');
-                        else      localStorage.removeItem('cobbai_kvkk');
-                      } catch { /* quota */ }
-                    }}
-                    id="kvkk-btn"
-                    style={{ width:30, height:30, minWidth:30, border:'2px solid rgba(255,255,255,.2)', borderRadius:6,
-                      background: kvkkAccepted ? '#00c853' : '#050a0d', cursor:'pointer',
-                      display:'flex', alignItems:'center', justifyContent:'center',
-                      fontSize:18, fontWeight:800,
-                      color: kvkkAccepted ? '#000' : 'transparent', flexShrink:0 }}
-                  >✓</button>
-                  <div style={{ fontSize:14, color:'#7a8fa0', lineHeight:1.6, flex:1 }}>
-                    {t.kvPre}
-                    {/* GPT patch: KVKK link opens privacy/KVKK modal correctly */}
-                    <span style={{ color:'#00c853', cursor:'pointer', textDecoration:'underline', fontWeight:600 }}
-                      onClick={() => setShowPrivacy(true)}>{t.kvLink}</span>
-                    {t.kvPost}
-                  </div>
-                </div>
-              </div>
+              {store.modality==='spine'&&<ClinicalReview
+                key={scope} measurement={JSON.stringify([clinicalSource,clinicalAngle])}
+                age={store.patientAge} sex={store.patientGender}
+                image={store.loadedImage? `data:${store.loadedImage.mimeType};base64,${store.loadedImage.base64}`:undefined}
+                angle={clinicalAngle}
+              />}
 
               {/* Tool grid */}
-              <div style={{ maxWidth:'100%', margin:'.75rem 0 0', padding:'0 1rem', display:'grid', gridTemplateColumns:'1fr 1fr', gap:12 }}>
+              <div className="measurement-grid" style={{ maxWidth:'100%', margin:'.75rem 0 0', padding:'0 1rem', display:'grid', gridTemplateColumns:'minmax(0, 1fr) minmax(0, 1fr)', gap:12 }}>
 
                 {/* ── Upload panel ──────────────────────────────── */}
                 <div style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.12)', borderRadius:12, padding:'1.5rem', minHeight:520, display:'flex', flexDirection:'column', transition:'border-color .2s, box-shadow .2s' }}>
                   <div style={{ fontSize:10, letterSpacing:'1.5px', color:'#7a8fa0', fontWeight:700, marginBottom:'1rem', display:'flex', alignItems:'center', gap:6 }}>
                     {store.modality==='spine' ? t.upLblS : t.upLblF}
                     <span style={{ flex:1, height:1, background:'rgba(255,255,255,.12)' }}/>
+                    {store.loadedImage&&!isManualMode&&<button className="workflow-secondary"
+                      disabled={isPreproc||isAnalyzing} onClick={()=>fileRef.current?.click()}>
+                      {isPreproc?workflow.preparing:t.changBtn}
+                    </button>}
                   </div>
 
                   {!store.loadedImage ? (
-                    <div
-                      onDrop={e => { e.preventDefault(); const f=e.dataTransfer.files[0]; if(f) handleFile(f); }}
+                    <button type="button" className="upload-target" disabled={isPreproc}
+                      aria-label={workflow.upload} aria-busy={isPreproc}
+                      onDrop={e => { e.preventDefault(); e.stopPropagation(); const f=e.dataTransfer.files[0]; if(f) handleFile(f); }}
                       onDragOver={e => e.preventDefault()}
                       onClick={() => fileRef.current?.click()}
                       style={{ flex:1, border:'2px dashed rgba(255,255,255,.2)', borderRadius:10, minHeight:420, display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:12, cursor:'pointer', padding:'1.5rem', transition:'border-color .2s' }}
@@ -764,44 +931,34 @@ const App: React.FC = () => {
                       onMouseLeave={e=>{e.currentTarget.style.borderColor='rgba(255,255,255,.2)';}}
                     >
                       <div style={{ fontSize:26, opacity:.5 }}>{store.modality==='spine' ? t.uIcoS : t.uIcoF}</div>
-                      <div style={{ fontSize:18, fontWeight:500 }}>{isPreproc ? 'İşleniyor...' : (store.modality==='spine' ? t.uTitleS : t.uTitleF)}</div>
+                      <div style={{ fontSize:18, fontWeight:600 }}>{isPreproc ? workflow.preparing : workflow.upload}</div>
                       <div style={{ fontSize:14, color:'#7a8fa0', textAlign:'center', lineHeight:1.5 }}>{store.modality==='spine' ? t.uHintS : t.uHintF}</div>
-                      <input ref={fileRef} type="file" accept="image/*" style={{ display:'none' }} onChange={e => { const f=e.target.files?.[0]; if(f) handleFile(f); }}/>
-                    </div>
+                      <span className="workflow-hint">{workflow.uploadHint}</span>
+                      <span className="workflow-hint">{language==='tr'?'Panodaki görüntüyü yapıştırın':language==='ar'?'الصق صورة من الحافظة':'Paste an image'} · Ctrl / ⌘ + V</span>
+                    </button>
                   ) : (
                     /* Image viewer — constrained height so tall portrait X-rays don't dominate */
-                    <div style={{ position:'relative', background:'#0a0e12', borderRadius:10, overflow:'auto', lineHeight:0, maxHeight:'min(540px,62vh)' }}>
+                    <div style={{ position:'relative', background:'#0a0e12', borderRadius:10, overflow:'auto', lineHeight:0, maxHeight:isManualMode?undefined:'min(540px,62vh)' }}>
                       {/* AI Loading overlay — shown while analyzing */}
                       {isAnalyzing && <AILoadingScreen lang={store.language} modality={store.modality} />}
 
-                      {/* ── Manual mode toggle button ── */}
-                      <button
-                        onClick={() => { setIsManualMode(m => !m); setManualCobb(null); }}
-                        title={isManualMode ? (store.language==='tr'?'Normal moda dön':'Back to AI view') : (store.language==='tr'?'Manuel Cobb ölçümü (API yok)':'Manual Cobb tool (zero API)')}
-                        style={{ position:'absolute', top:8, left:8, zIndex:10, background: isManualMode ? 'rgba(0,200,83,.25)' : 'rgba(0,0,0,.75)', color: isManualMode ? '#00c853' : '#fff', border: `1px solid ${isManualMode ? '#00c853' : 'rgba(255,255,255,.25)'}`, borderRadius:6, padding:'5px 10px', fontSize:12, cursor:'pointer', fontWeight:700 }}>
-                        ✏️ {isManualMode ? 'Manual ON' : 'Manual'}
-                      </button>
-
-                      {/* ── Manual Cobb result badge ── */}
-                      {isManualMode && manualCobb !== null && (
-                        <div style={{ position:'absolute', top:8, left:110, zIndex:10, background:'rgba(0,0,0,.85)', border:'1px solid #00c853', borderRadius:6, padding:'5px 12px', fontSize:14, fontWeight:800, color:'#00c853' }}>
-                          Manual Cobb: {manualCobb}°
-                        </div>
-                      )}
-
                       {/* ── AdvancedManualTool (zero-API) ── */}
                       {isManualMode ? (
-                        <div style={{ width:'100%', height:480 }}>
+                        <div style={{ width:'100%', minHeight:680,lineHeight:1.5 }}>
                           <SafeSuspense fallback={<Spinner />}>
                             <AdvancedManualTool
+                              key={store.imageRevision}
                               imageSrc={`data:${store.loadedImage.mimeType};base64,${store.loadedImage.base64}`}
                               naturalW={store.loadedImage.naturalWidth}
                               naturalH={store.loadedImage.naturalHeight}
                               lang={store.language}
                               brightness={controls.brightness}
                               contrast={controls.contrast}
+                              workspace={store.manualWorkspace} onWorkspaceChange={store.setManualWorkspace}
+                              inverted={controls.inverted} onInvert={()=>store.setControls({inverted:!controls.inverted})}
+                              onReport={snapshot=>{setManualReportSnapshot(snapshot);store.setShowReport(true);}}
                               onCobbMeasured={(cobb) => setManualCobb(cobb)}
-                              onClose={() => setIsManualMode(false)}
+                              onClose={() => { setIsManualMode(false); setManualCobb(null); }}
                             />
                           </SafeSuspense>
                         </div>
@@ -821,7 +978,8 @@ const App: React.FC = () => {
                             draggable={false}
                             style={{ width:'100%', display:'block', background:'#111', filter: imgFilter, opacity: isAnalyzing ? 0.3 : 1, transition: 'opacity .2s', userSelect:'none' }}
                           />
-                          {/* Canvas overlay — always same size as img wrapper → always aligned */}
+                          {showLocal&&detected&&controls.showOverlay&&<LocalOverlay detection={detected}
+                            image={store.loadedImage} opacity={controls.overlayOpacity} labels={controls.showVertebraLabels} lang={language}/>}
                           {store.processedSpine && controls.showOverlay && (
                             <SafeSuspense fallback={null}>
                               <CobbOverlay
@@ -846,20 +1004,9 @@ const App: React.FC = () => {
                         </div>
                       )}
 
-                      <button
-                        onClick={() => {
-                          const msg = store.language === 'tr' ? 'Görüntüyü değiştirmek istiyor musunuz? Ölçüm sonuçları silinecek.' :
-                                      store.language === 'ar' ? 'هل تريد تغيير الصورة؟ ستُحذف نتائج القياس.' :
-                                      'Replace image? Measurement results will be cleared.';
-                          if (!store.spineResult && !store.footResult) { store.resetImage(); return; }
-                          if (window.confirm(msg)) store.resetImage();
-                        }}
-                        style={{ position:'absolute', top:8, right:8, background:'rgba(0,0,0,.75)', color:'#fff', border:'1px solid rgba(255,255,255,.25)', borderRadius:6, padding:'6px 12px', fontSize:13, cursor:'pointer' }}>
-                        {t.changBtn}
-                      </button>
                       {/* Quality hint */}
                       {store.qualityReport && store.qualityReport.score !== 'good' && (
-                        <div style={{ position:'absolute', bottom:8, left:8, fontSize:12, padding:'4px 8px', background:'rgba(0,0,0,.8)', borderRadius:4, color: store.qualityReport.score==='poor'?'#f0a045':'#e05555' }}>
+                        <div style={{ position:isManualMode?'static':'absolute', bottom:8, left:8, lineHeight:1.4, fontSize:12, padding:'4px 8px', background:'rgba(0,0,0,.8)', borderRadius:4, color: store.qualityReport.score==='poor'?'#f0a045':'#e05555' }}>
                           ⚠️ {store.qualityReport.score==='poor'
                             ? (store.language==='ar' ? 'جودة منخفضة' : store.language==='en' ? 'Poor quality' : 'Kalite yetersiz')
                             : (store.language==='ar' ? 'جودة غير مقبولة' : store.language==='en' ? 'Unacceptable quality' : 'Kalite kabul edilemez')}
@@ -867,6 +1014,14 @@ const App: React.FC = () => {
                       )}
                     </div>
                   )}
+
+                  <input id="xray-upload" ref={fileRef} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" aria-label={workflow.upload}
+                    style={{ display:'none' }} onChange={e => {
+                      const f = e.target.files?.[0]; e.target.value = ''; if (f) handleFile(f);
+                    }} />
+                  {replacementError&&<p role="alert" className="archive-error">{replacementError}</p>}
+                  {store.loadedImage && <p className="image-summary">✓ {workflow.ready} · {store.loadedImage.filename} · {store.loadedImage.naturalWidth} × {store.loadedImage.naturalHeight} px</p>}
+                  {stacked&&localPanel}
 
                   {/* Legend */}
                   {showResult && (
@@ -883,7 +1038,7 @@ const App: React.FC = () => {
                   )}
 
                   {/* Image controls */}
-                  {store.loadedImage && (
+                  {store.loadedImage && !isManualMode && (
                     <ImageControls
                       lang={store.language}
                       showOverlay={controls.showOverlay}
@@ -927,11 +1082,29 @@ const App: React.FC = () => {
                   )}
 
                   {/* Analyze buttons */}
-                  {store.loadedImage && !store.showCorrection && (
+                  {store.loadedImage && !isManualMode && !store.showCorrection && (
                     <div style={{ display:'flex', flexDirection:'column', gap:6, marginTop:'.85rem' }}>
-                      {/* Main analyze button — Fix #8: aria-busy + microcopy + shimmer */}
-                      {/* KVKK gate warning */}
-                      {!kvkkAccepted && (
+                      {store.modality === 'spine' && !isAnalyzing && <>
+                        <button className="workflow-secondary" onClick={openManualTool}>{workflow.manual}</button>
+                        <p className="workflow-hint">{workflow.manualHint}</p>
+                      </>}
+                      {store.modality==='spine'&&<p className="workflow-hint" style={{marginTop:10}}><strong>{localText.cloud}</strong><br/>{localText.cloudHint}</p>}
+                      <div style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.15)', borderRadius:8, padding:'14px 16px', display:'flex', alignItems:'flex-start', gap:12 }}>
+                        <input type="checkbox"
+                          checked={kvkkAccepted}
+                          aria-label={workflow.consent}
+                          onChange={e=>setOnlineConsent(e.target.checked?scope:null)}
+                          aria-describedby="cloud-consent-text"
+                          id="kvkk-btn"
+                          style={{ width:24, height:24, minWidth:24, accentColor:'var(--c-green)', cursor:'pointer', marginTop:3 }}
+                        />
+                        <div style={{ fontSize:14, color:'#7a8fa0', lineHeight:1.6, flex:1 }}>
+                          <button style={{ color:'var(--c-green)', background:'none', border:0, font:'inherit', cursor:'pointer', textDecoration:'underline', fontWeight:600 }}
+                            onClick={() => setShowPrivacy(true)}>{t.kvLink}</button>
+                          <label id="cloud-consent-text" htmlFor="kvkk-btn" style={{display:'block',color:'#bcd0dc'}}>{t.kvPost}</label>
+                        </div>
+                      </div>
+                      {!kvkkAccepted && store.modality==='foot' && (
                         <div style={{ padding:'8px 12px', background:'rgba(240,160,69,.08)', border:'1px solid rgba(240,160,69,.3)', borderRadius:8, color:'#f0a045', fontSize:13, marginBottom:4 }}>
                           ⚠️ {store.language==='tr' ? 'Analiz için KVKK/onam kutusunu işaretleyin.' : store.language==='ar' ? 'يرجى قبول الموافقة لبدء التحليل.' : 'Please accept the consent checkbox to start analysis.'}
                         </div>
@@ -969,13 +1142,14 @@ const App: React.FC = () => {
                           ? `⏳ ${cooldownSec}s`
                           : (store.modality==='spine' ? t.abtnS : t.abtnF)}
                       </button>
+                      {isAnalyzing && <button className="workflow-secondary" onClick={cancelAnalysis}>{workflow.cancel}</button>}
                       {/* Post-analysis action row */}
                       {(store.spineResult || store.footResult) && !isAnalyzing && (
                         <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
                           {/* Manual correction — primary action when AI lines are wrong */}
-                          {store.processedSpine && (
+                          {canEditSpine && (
                             <button
-                              onClick={() => store.setShowCorrection(true)}
+                              onClick={() => {setSelectedCurveIdx(0);store.setShowCorrection(true);}}
                               style={{ padding:'8px 14px', background:'rgba(0,229,255,.08)', border:'1px solid rgba(0,229,255,.35)', borderRadius:8, color:'#00e5ff', fontSize:12, cursor:'pointer', fontFamily:'inherit', fontWeight:700 }}>
                               ✏️ {store.language==='tr'?'Endplate Düzenle':store.language==='ar'?'تحرير':'Edit Endplates'}
                             </button>
@@ -993,43 +1167,59 @@ const App: React.FC = () => {
                 </div>
 
                 {/* ── Result panel ──────────────────────────────── */}
-                <div style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.12)', borderRadius:12, padding:'1.5rem', minHeight:520, display:'flex', flexDirection:'column' }}>
+                <div style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.12)', borderRadius:12, padding:'1.5rem',
+                  minHeight:showLocal?0:520, alignSelf:showLocal?'start':'stretch',
+                  display:stacked&&showLocal&&!store.analyzeError?'none':'flex', flexDirection:'column' }}>
                   <div style={{ fontSize:10, letterSpacing:'1.5px', color:'#7a8fa0', fontWeight:700, marginBottom:'1rem', display:'flex', alignItems:'center', justifyContent:'space-between', gap:6 }}>
                     <span style={{ display:'flex', alignItems:'center', gap:6 }}>
                       {t.resLbl}
                       <span style={{ flex:1, height:1, background:'rgba(255,255,255,.12)', display:'inline-block', width:40 }}/>
                     </span>
-                    {showResult && (
+                    {showResult && !store.showCorrection && (
                       <div style={{ display:'flex', gap:5 }}>
-                        <IcoBtn title="PDF Rapor" onClick={() => store.setShowReport(true)}>📋</IcoBtn>
+                        <IcoBtn title="PDF Rapor" onClick={() => {setManualReportSnapshot(null);store.setShowReport(true);}}>📋</IcoBtn>
                         <IcoBtn title="Geçmiş" onClick={() => store.setShowHistory(!store.showHistory)}>🕐</IcoBtn>
                         <IcoBtn title="Validation Dashboard" onClick={() => setShowValidation(v => !v)}>📊</IcoBtn>
                         <IcoBtn title="Karşılaştır" onClick={() => store.setShowComparison(!store.showComparison)}>🔄</IcoBtn>
-                        {hasSpine && <IcoBtn title="Endplate Düzenle" onClick={() => store.setShowCorrection(true)}>✏️</IcoBtn>}
+                        {canEditSpine && <IcoBtn title="Endplate Düzenle" onClick={() => {setSelectedCurveIdx(0);store.setShowCorrection(true);}}>✏️</IcoBtn>}
                       </div>
                     )}
                   </div>
 
                   {isAnalyzing && <Spinner label={t.loadTxt} />}
 
-                  {store.analyzeError && (
-                    <div style={{ padding:'1rem', background:'rgba(224,85,85,.08)', border:'1px solid rgba(224,85,85,.3)', borderRadius:8, color:'#e05555', fontSize:14, lineHeight:1.6, marginBottom:8 }}>
+                  {!isManualMode && store.analyzeError && (
+                    <div role="alert" style={{ padding:'1rem', background:'rgba(224,85,85,.08)', border:'1px solid rgba(224,85,85,.3)', borderRadius:8, color:'#e05555', fontSize:14, lineHeight:1.6, marginBottom:8 }}>
                       ⚠ {store.analyzeError}
-                      <br/><button onClick={() => runAnalysis(true)} style={{ marginTop:12, padding:'8px 20px', background:'#00c853', color:'#000', border:'none', borderRadius:8, fontWeight:700, cursor:'pointer', fontFamily:'inherit' }}>🔄 {store.language==='tr'?'Tekrar Dene':store.language==='ar'?'حاول مجدداً':'Try Again'}</button>
+                      {store.loadedImage && <><br/><button disabled={!canAnalyze || !kvkkAccepted || cooldownSec > 0} onClick={() => handleAnalyzeClick(true)} className="workflow-secondary">{workflow.retry}</button></>}
                     </div>
                   )}
 
-                  {!isAnalyzing && !showResult && !store.analyzeError && (
+                  {!stacked&&localPanel}
+                  {manualCobb !== null && isManualMode && (
+                    <div className="workflow-guide" role="status">
+                      <h2 style={{ fontSize:16 }}>{localActive?localText.source:workflow.manualResult}</h2>
+                      {localActive&&<p>{localText.review}</p>}
+                      {localActive?.localReview&&<p className="local-review"><strong>{localText.warningSource}</strong> · {localText[localActive.localReview]}</p>}
+                      <p style={{ fontSize:36, fontWeight:800, color:localActive?.localReview?'var(--c-orange)':'var(--c-green)' }}>{manualCobb}°</p>
+                      <p className="workflow-hint">{workflow.manualReview}</p>
+                      <p className="workflow-hint">{projectText.unsaved}</p>
+                    </div>
+                  )}
+
+                  {!isAnalyzing && !showResult && !showLocal && (!store.analyzeError || isManualMode) && manualCobb === null && (
                     <div style={{ flex:1, display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:10, color:'#4a5a6a', fontSize:14 }}>
                       <svg width="52" height="52" viewBox="0 0 52 52" fill="none" style={{ opacity:.3 }}><rect x="16" y="4" width="20" height="44" rx="3" stroke="currentColor" strokeWidth="1.5"/><line x1="26" y1="4" x2="26" y2="48" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2 3"/><path d="M22 15 Q26 20 30 15" stroke="currentColor" strokeWidth="1.5" fill="none"/><path d="M19 26 Q26 33 33 26" stroke="currentColor" strokeWidth="1.5" fill="none"/></svg>
-                      {t.emptyMsg}
+                      <h2 style={{ fontSize:18, color:'var(--c-text)', textAlign:'center' }}>{store.loadedImage ? workflow.nextTitle : workflow.emptyTitle}</h2>
+                      <p className="workflow-hint" style={{ textAlign:'center', maxWidth:360 }}>{store.modality==='spine' ? (store.loadedImage?workflow.manualHint:localText.hint) : store.loadedImage ? workflow.nextHint : workflow.emptyHint}</p>
+                      {!store.loadedImage && <button className="workflow-secondary" disabled={isPreproc} onClick={() => fileRef.current?.click()}>{workflow.upload}</button>}
                     </div>
                   )}
 
                   {/* Manual correction panel — curveIndex-aware */}
                   {store.showCorrection && store.processedSpine && store.loadedImage && (
                     <SafeSuspense fallback={<Spinner />}>
-                      <ManualCorrectionPanel
+                      <ManualCorrectionPanel key={selectedCurveIdx}
                         processedResult={store.processedSpine}
                         curveIndex={selectedCurveIdx}
                         naturalW={store.loadedImage.naturalWidth}
@@ -1043,11 +1233,11 @@ const App: React.FC = () => {
                             ...store.spineResult,
                             curves: store.spineResult.curves.map((c, i) =>
                               i === idx
-                                ? { ...c, upper_line:upper, lower_line:lower, cobb_angle:cobb, manually_corrected:true, correction_timestamp: new Date().toISOString() }
+                                ? { ...c, upper_line:upper, lower_line:lower, upper_corners:undefined, lower_corners:undefined, upper_slope_deg:undefined, lower_slope_deg:undefined, severity:classifyCobb(cobb), cobb_angle:cobb, manually_corrected:true, correction_timestamp: new Date().toISOString() }
                                 : c  // other curves unchanged
                             ),
                           };
-                          store.setSpineResult(updated, processSpineResult(updated, store.language, store.patientAge, store.patientGender, store.risserStage), store.validationOutcome);
+                          store.setSpineResult(updated, processSpineResult(updated, store.language, store.patientAge, store.patientGender, store.risserStage, store.loadedImage??undefined), store.validationOutcome);
                           store.setShowCorrection(false);
                         }}
                         onCancel={() => store.setShowCorrection(false)}
@@ -1056,6 +1246,7 @@ const App: React.FC = () => {
                   )}
 
                   {/* Spine results */}
+                  {showResult && !store.showCorrection && !isAnalyzing && <button className="workflow-secondary" style={{ marginBottom:12 }} onClick={() => {setManualReportSnapshot(null);store.setShowReport(true);}}>{workflow.report}</button>}
                   {hasSpine && !store.showCorrection && (
                     <SafeSuspense fallback={<Spinner />}>
                       <SpineResults
@@ -1094,7 +1285,10 @@ const App: React.FC = () => {
               </div>
 
               {/* Comparison panel */}
-              {store.showComparison && (
+              <StudyArchive lang={language} code={store.patientCode} date={store.examDate}
+                image={store.loadedImage} draft={studyDraft} busy={isAnalyzing||isPreproc||store.showCorrection}/>
+
+              {store.showComparison && !isManualMode && !store.showCorrection && (
                 <div style={{ maxWidth:'100%', margin:'.75rem 0 0', padding:'0 1rem' }}>
                   <div style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.12)', borderRadius:12, padding:'1.25rem' }}>
                     <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:12 }}>
@@ -1104,10 +1298,11 @@ const App: React.FC = () => {
                     <SafeSuspense fallback={<Spinner />}>
                       <ComparisonPanel
                         modality={store.modality}
-                        currentSpine={store.spineResult}
+                        currentSpine={store.processedSpine ? {...store.processedSpine.raw,curves:store.processedSpine.processedCurves} : null}
+                        requiresReview={store.processedSpine?.processedCurves[0]?.validation.isConsistent===false}
                         currentFoot={store.footResult}
                         lang={store.language} t={t}
-                        consentGiven={store.consentGiven}
+                        consentGiven={store.consentGiven&&kvkkAccepted}
                         patientAge={store.patientAge}
                         patientGender={store.patientGender}
                       />
@@ -1121,7 +1316,7 @@ const App: React.FC = () => {
                 <div style={{ maxWidth:'100%', margin:'.75rem 0 0', padding:'0 1rem' }}>
                   <div style={{ background:'#0e1419', border:'1px solid rgba(255,255,255,.12)', borderRadius:12, padding:'1.25rem' }}>
                     <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:12 }}>
-                      <h2 style={{ fontSize:18, fontWeight:700 }}>📈 {store.language==='tr'?'Hasta Takibi':store.language==='ar'?'متابعة المريض':'Patient Tracking'}</h2>
+                      <h2 style={{ fontSize:18, fontWeight:700 }}>📈 {store.language==='tr'?'Eski cihaz kayıtları':store.language==='ar'?'سجلات الجهاز القديمة':'Legacy device records'}</h2>
                       <button onClick={() => store.setShowHistory(false)} style={{ background:'none', border:'none', color:'#7a8fa0', fontSize:18, cursor:'pointer' }}>✕</button>
                     </div>
                     <SafeSuspense fallback={<Spinner />}>
@@ -1149,7 +1344,7 @@ const App: React.FC = () => {
               {/* Exercise links */}
               <div style={{ maxWidth:'100%', margin:'.75rem 0 0', padding:'0 1rem 2.5rem', display:'flex', gap:8, flexWrap:'wrap' }}>
                 {[
-                  { href:`/exercises/scoliosis-exercises.html?lang=${store.language}`, ico:'🧘', title:t.es1, sub:t.es2 },
+                  { href:'/?care=exercise', ico:'🧘', title:t.es1, sub:t.es2 },
                   { href:`/exercises/flatfoot-exercises.html?lang=${store.language}`,  ico:'👟', title:t.ef1, sub:t.ef2 },
                 ].map((l,i) => (
                   <a key={i} href={l.href} target="_blank" rel="noreferrer" style={{ flex:1, minWidth:200, background:'#0e1419', border:'1px solid rgba(255,255,255,.12)', borderRadius:12, padding:'15px 16px', textDecoration:'none', display:'flex', alignItems:'center', gap:12, transition:'border-color .2s' }}
@@ -1186,8 +1381,8 @@ const App: React.FC = () => {
                   <div style={{ marginTop:12, padding:'12px 16px', background:'rgba(0,200,83,.05)', border:'1px solid rgba(0,200,83,.2)', borderRadius:8, fontSize:12, color:'#7a8fa0', textAlign:'left', lineHeight:1.7 }}>
                     <strong style={{ color:'#00c853' }}>🔒 {store.language==='tr'?'Veri Gizliliği':'Data Privacy'}</strong><br/>
                     {store.language==='tr'
-                      ? '• Yüklenen görüntüler sunucularımızda kalıcı olarak saklanmaz.\n• Analiz sonuçları oturum süresince (sekme kapanana kadar) tarayıcı önbelleğinde tutulur.\n• Takip geçmişi yalnızca bu cihazın yerel deposunda saklanır.\n• Görüntüler yalnızca anlık analiz için Google Gemini API\'ye iletilir.'
-                      : '• Uploaded images are NOT permanently stored on our servers.\n• Analysis results are cached in your browser for this session only (cleared on tab close).\n• Tracking history is stored locally on this device only.\n• Images are transmitted to Google Gemini API solely for real-time analysis.'}
+                      ? 'Yerel otomatik ve manuel ölçümde görüntü cihazınızda kalır. Yalnızca onam verip çevrimiçi analizi başlatırsanız görüntü Google Gemini hizmetine gönderilir. Arşiv bu tarayıcıda tutulur.'
+                      : 'Local measurements keep the image on your device. Only starting online analysis after consent sends it to Google Gemini. The archive stays in this browser.'}
                   </div>
                 )}
               </footer>
@@ -1202,10 +1397,23 @@ const App: React.FC = () => {
           open={store.showReport}
           onClose={() => store.setShowReport(false)}
           modality={store.modality}
-          spineResult={store.spineResult}
+          validations={store.processedSpine?.processedCurves.map(c=>c.validation)}
+          spineResult={store.processedSpine ? {
+            ...store.processedSpine.raw,curves:store.processedSpine.processedCurves,
+            measurement_confidence:store.processedSpine.isReliable?store.processedSpine.raw.measurement_confidence:'low',
+            overall_description:store.processedSpine.overallDescription,
+            treatment_plan:store.processedSpine.treatmentPlan,
+            age_based_recommendation:store.processedSpine.ageBasedRecommendation,
+            followup_plan:store.processedSpine.followupPlan,
+            imaging_indications:store.processedSpine.imagingIndications,
+          } : store.spineResult}
           footResult={store.footResult}
           patientAge={store.patientAge}
           patientGender={store.patientGender}
+          patientCode={store.patientCode}
+          examDate={store.examDate}
+          manualMeasurements={manualReportSnapshot?completeManual:undefined}
+          manualSnapshot={manualReportSnapshot??undefined}
           notes={store.doctorNotes}
           lang={store.language}
           t={t}

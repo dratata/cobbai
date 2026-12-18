@@ -38,7 +38,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         aria-hidden="true"
       />
 
-      <div className={`cobb-sidebar${open ? ' cobb-open' : ''}`} style={{
+      <div id="main-sidebar" className={`cobb-sidebar${open ? ' cobb-open' : ''}`} style={{
         width: 210, minWidth: 210,
         background: '#090e12',
         borderInlineEnd: '1px solid rgba(255,255,255,.08)',
@@ -74,7 +74,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* EXERCISES */}
         <Section>
           <Label>{labels.dl2}</Label>
-          <NavLink href={`/exercises/scoliosis-exercises.html?lang=${exLang}`} icon="🧘" name={labels.dn3} sub={labels.ds3} onClick={onClose} />
+          <NavLink href="/?care=exercise" icon="🧘" name={labels.dn3} sub={labels.ds3} onClick={onClose} />
           <NavLink href={`/exercises/flatfoot-exercises.html?lang=${exLang}`}  icon="👟" name={labels.dn4} sub={labels.ds4} onClick={onClose} />
         </Section>
 
@@ -88,6 +88,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* FOR PATIENTS */}
         <Section>
           <Label>{labels.dl4}</Label>
+          <NavLink href="/?care=patient" icon="✓" name={lang==='tr'?'Skolyoz önerileri':lang==='ar'?'دليل الجنف':'Scoliosis guide'} sub={lang==='tr'?'Randevu listesi':'TR'} onClick={onClose} />
           <NavLink href="/info-scoliosis-patient.html" icon="👤" name={labels.dn7} sub={labels.ds7} onClick={onClose} />
           <NavLink href="/info-flatfoot-patient.html"  icon="👤" name={labels.dn8} sub={labels.ds8} onClick={onClose} />
         </Section>
@@ -125,7 +126,7 @@ interface NavBtnProps {
 const NavBtn: React.FC<NavBtnProps> = ({ active, activeClass, onClick, icon, name, sub }) => {
   const col = activeClass === 'spine' ? '#00c853' : '#2196f3';
   return (
-    <button onClick={onClick} style={{
+    <button onClick={onClick} aria-pressed={active} style={{
       display:'flex', alignItems:'center', gap:10, padding:'11px 16px',
       fontSize:14, width:'100%', textAlign:'start', border:'none',
       borderInlineStart: active ? `3px solid ${col}` : '3px solid transparent',

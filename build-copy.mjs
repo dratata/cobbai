@@ -15,7 +15,6 @@ const htmlFiles = [
   'info-flatfoot.html',
   'info-scoliosis-patient.html',
   'info-flatfoot-patient.html',
-  'index.legacy.html',
 ];
 
 // Kopyalanacak tekil dosyalar (favicon, manifest, vs.)

@@ -1,11 +1,18 @@
 import React from 'react';
 import type { Lang } from '@/lib/i18n';
 import { getT } from '@/lib/i18n';
+import { getWorkflowCopy } from '@/lib/workflowCopy';
+import { getArchiveCopy } from '@/lib/archiveCopy';
+import { localDate } from '@/lib/studyArchive';
 
 interface PatientBarProps {
   lang: Lang;
   age: string;
   gender: string;
+  code:string;
+  date:string;
+  onCodeChange:(v:string)=>void;
+  onDateChange:(v:string)=>void;
   onAgeChange: (v: string) => void;
   onGenderChange: (v: string) => void;
 }
@@ -16,6 +23,7 @@ export const PatientBar: React.FC<PatientBarProps> = ({
   gender,
   onAgeChange,
   onGenderChange,
+  code,date,onCodeChange,onDateChange,
 }) => {
   const t = getT(lang);
   const isRTL = lang === 'ar';
@@ -25,7 +33,7 @@ export const PatientBar: React.FC<PatientBarProps> = ({
     border: '1px solid var(--c-border, rgba(76,175,80,0.25))',
     borderRadius: 8,
     color: 'var(--c-text, #e8f5e9)',
-    fontSize: 13,
+    fontSize: 16,
     padding: '6px 10px',
     fontFamily: 'inherit',
     outline: 'none',
@@ -44,7 +52,7 @@ export const PatientBar: React.FC<PatientBarProps> = ({
   };
 
   return (
-    <div
+    <div role="group" aria-label={getWorkflowCopy(lang).optional}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -82,6 +90,14 @@ export const PatientBar: React.FC<PatientBarProps> = ({
       />
 
       {/* Age input */}
+      <div>
+        <label style={labelStyle} htmlFor="patient-code">{getArchiveCopy(lang).code}</label>
+        <input id="patient-code" autoComplete="off" maxLength={64} value={code} onChange={e=>onCodeChange(e.target.value)} placeholder="P-001" style={{...inputStyle,width:150}}/>
+      </div>
+      <div>
+        <label style={labelStyle} htmlFor="study-date">{getArchiveCopy(lang).date}</label>
+        <input id="study-date" type="date" max={localDate()} value={date} onChange={e=>onDateChange(e.target.value)} style={{...inputStyle,width:160}}/>
+      </div>
       <div style={{ display: 'flex', flexDirection: 'column' }}>
         <label style={labelStyle} htmlFor="patient-age">
           {t.pAge}

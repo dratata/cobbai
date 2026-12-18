@@ -1,13 +1,16 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import type { Lang } from '@/lib/i18n';
 import type { Translations } from '@/lib/i18n';
 import type { SpineAnalysisResult, FootAnalysisResult } from '@/types';
 import { preprocessXray } from '@/lib/imagePreprocessing';
 import { safeParseSpineResult, safeParseFootResult } from '@/lib/validateAIResponse';
+import { processSpineResult } from '@/lib/cobbCalculation';
+import type { ImageSize } from '@/lib/lineGeometry';
 
 interface ComparisonPanelProps {
   modality: 'spine' | 'foot';
   currentSpine?: SpineAnalysisResult | null;
+  requiresReview?:boolean;
   currentFoot?: FootAnalysisResult | null;
   lang: Lang;
   t: Translations;
@@ -17,8 +20,10 @@ interface ComparisonPanelProps {
 }
 
 export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
-  modality, currentSpine, currentFoot, lang, t, consentGiven, patientAge, patientGender
+  modality, currentSpine, currentFoot, lang, t, consentGiven, patientAge, patientGender,requiresReview
 }) => {
+  const [prevSize,setPrevSize]=useState<ImageSize>();
+  const reviewMessage=lang==='tr'?'Karşılaştırmadan önce her iki grafideki ölçüm çizgilerini doğrulayın.':lang==='ar'?'راجع خطوط القياس في الصورتين قبل المقارنة.':'Verify the measurement lines on both images before comparing.';
   const [prevB64, setPrevB64]   = useState<string|null>(null);
   const [prevMime, setPrevMime] = useState('image/jpeg');
   const [prevSrc, setPrevSrc]   = useState<string|null>(null);
@@ -26,8 +31,20 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
   const [loading, setLoading]   = useState(false);
   const [error, setError]       = useState<string|null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const abortRef=useRef<AbortController|null>(null);
+  const requestId=useRef(0);
+  const [permission,setPermission]=useState(false);
+  const allowed=permission&&consentGiven;
+  useEffect(()=>{setPermission(false)},[prevB64,consentGiven,modality,patientAge,patientGender]);
+  useEffect(()=>{
+    requestId.current+=1;abortRef.current?.abort();setLoading(false);setPrevRes(null);
+    return ()=>{requestId.current+=1;abortRef.current?.abort();};
+  },[prevB64,allowed,modality,lang,patientAge,patientGender]);
 
   const handleFile = async (f: File) => {
+    if(!['image/jpeg','image/png'].includes(f.type)||f.size>20*1024*1024){
+      setError(lang==='tr'?'En fazla 20 MB JPEG veya PNG seçin.':'Choose a JPEG or PNG up to 20 MB.');return;
+    }
     try {
       const src = await new Promise<string>((res, rej) => {
         const r = new FileReader();
@@ -36,6 +53,7 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
         r.readAsDataURL(f);
       });
       const processed = await preprocessXray(src, { resize:true, histogramStretch:false });
+      setPrevSize({naturalWidth:processed.width,naturalHeight:processed.height});
       setPrevB64(processed.base64);
       setPrevMime(processed.mimeType);
       setPrevSrc(src);
@@ -45,24 +63,33 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
   };
 
   const analyze = async () => {
-    if (!prevB64 || !consentGiven) return;
+    if (!prevB64 || !allowed) return;
     setLoading(true); setError(null);
+    const id=++requestId.current;
+    abortRef.current?.abort();const controller=new AbortController();abortRef.current=controller;
+    const timer=setTimeout(()=>controller.abort(),90_000);
     try {
       const ep = modality === 'spine' ? '/api/analyze-spine' : '/api/analyze-foot';
       const resp = await fetch(ep, {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ imageBase64:prevB64, mimeType:prevMime, patientAge, patientGender, lang })
+        body: JSON.stringify({ imageBase64:prevB64, mimeType:prevMime, patientAge, patientGender, lang }),signal:controller.signal,
       });
       const raw = await resp.json();
+      if(id!==requestId.current)return;
       if (!resp.ok) { setError(raw.error ?? 'Analysis failed'); return; }
       if (modality === 'spine') {
-        const p = safeParseSpineResult(raw);
-        setPrevRes(p?.result ?? null);
+        const p = safeParseSpineResult(raw,prevSize);
+        if(!p)throw new Error(lang==='tr'?'Karşılaştırma yanıtı geçersiz. Tekrar deneyin.':'Invalid comparison response. Please try again.');
+        const {processedCurves}=processSpineResult(p.result,lang,patientAge,patientGender,undefined,prevSize);
+        if(!processedCurves[0]?.validation.isConsistent)throw new Error(reviewMessage);
+        setPrevRes({...p.result,curves:processedCurves});
       } else {
-        setPrevRes(safeParseFootResult(raw));
+        const parsed=safeParseFootResult(raw);
+        if(!parsed)throw new Error(lang==='tr'?'Karşılaştırma yanıtı geçersiz. Tekrar deneyin.':'Invalid comparison response. Please try again.');
+        setPrevRes(parsed);
       }
-    } catch(e) { setError((e as Error).message); }
-    finally { setLoading(false); }
+    } catch(e) { if(id===requestId.current)setError((e as Error).name==='AbortError'?(lang==='tr'?'Karşılaştırma zaman aşımına uğradı.':'Comparison timed out.'):(e as Error).message); }
+    finally { clearTimeout(timer);if(id===requestId.current)setLoading(false); }
   };
 
   const getCurrCobb  = () => currentSpine?.curves?.[0]?.cobb_angle ?? null;
@@ -72,7 +99,7 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
 
   const curr = modality === 'spine' ? getCurrCobb() : getCurrMeary();
   const prev = modality === 'spine' ? getPrevCobb() : getPrevMeary();
-  const diff = (curr != null && prev != null) ? (curr - prev) : null;
+  const diff = (!requiresReview && curr != null && prev != null) ? (curr - prev) : null;
 
   const diffCol = diff == null ? '#7a8fa0' : diff > 0 ? '#e05555' : diff < 0 ? '#00c853' : '#7a8fa0';
 
@@ -85,6 +112,8 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
           <div style={{ fontSize:10, letterSpacing:'1.5px', color:'#7a8fa0', fontWeight:700, marginBottom:'1rem' }}>{t.prevXrayLbl}</div>
           {!prevSrc ? (
             <div
+              role="button" tabIndex={0} aria-label={t.prevUTitle}
+              onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fileRef.current?.click();}}}
               onClick={() => fileRef.current?.click()}
               style={{ flex:1, border:'2px dashed rgba(255,255,255,.2)', borderRadius:10, display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:12, cursor:'pointer', padding:'1.5rem', transition:'border-color .2s', minHeight:220 }}
               onMouseEnter={e=>(e.currentTarget.style.borderColor='#f0a045')}
@@ -93,8 +122,8 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
               <div style={{ fontSize:24, opacity:.5 }}>📁</div>
               <div style={{ fontSize:15, fontWeight:500 }}>{t.prevUTitle}</div>
               <div style={{ fontSize:13, color:'#7a8fa0', textAlign:'center' }}>{t.prevUHint}</div>
-              <input ref={fileRef} type="file" accept="image/*" style={{ display:'none' }}
-                onChange={e => { const f=e.target.files?.[0]; if(f) handleFile(f); }} />
+              <input ref={fileRef} type="file" accept="image/jpeg,image/png" style={{ display:'none' }}
+                onChange={e => { const f=e.target.files?.[0];e.target.value='';if(f) handleFile(f); }} />
             </div>
           ) : (
             <>
@@ -105,8 +134,12 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
                   {lang==='tr'?'↺ Değiştir':lang==='ar'?'↺ تغيير':'↺ Change'}
                 </button>
               </div>
+              <label style={{display:'block',marginTop:12,fontSize:14}}>
+                <input type="checkbox" checked={allowed} disabled={!consentGiven} onChange={e=>setPermission(e.target.checked)}/>{' '}
+                {lang==='tr'?'Önceki grafi':lang==='ar'?'الصورة السابقة':'Previous image'} · {t.kvPost}
+              </label>
               {!prevRes && !loading && (
-                <button onClick={analyze} style={{ marginTop:12, padding:'14px', background:'#f0a045', color:'#000', fontSize:15, fontWeight:700, border:'none', borderRadius:10, cursor:'pointer', fontFamily:'inherit' }}>
+                <button onClick={analyze} disabled={!allowed} style={{ marginTop:12, padding:'14px', background:'#f0a045', color:'#000', fontSize:15, fontWeight:700, border:'none', borderRadius:10, cursor:allowed?'pointer':'not-allowed', fontFamily:'inherit',opacity:allowed?1:.5 }}>
                   {t.prevAnalyzeBtn}
                 </button>
               )}
@@ -117,9 +150,9 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
                   <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
                 </div>
               )}
-              {error && <div style={{ marginTop:8, padding:'8px 12px', background:'rgba(224,85,85,.1)', border:'1px solid rgba(224,85,85,.3)', borderRadius:7, color:'#e05555', fontSize:13 }}>⚠ {error}</div>}
             </>
           )}
+          {error && <div role="alert" style={{ marginTop:8, padding:'8px 12px', background:'rgba(224,85,85,.1)', border:'1px solid rgba(224,85,85,.3)', borderRadius:7, color:'#e05555', fontSize:13 }}>⚠ {error}</div>}
         </div>
 
         {/* Current result */}
@@ -138,7 +171,7 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
         </div>
       </div>
 
-      {/* Comparison result */}
+      {requiresReview&&<p role="alert">{reviewMessage}</p>}
       {diff !== null && curr !== null && prev !== null && (
         <div style={{ marginTop:12, background:'#0e1419', border:'1px solid rgba(255,255,255,.12)', borderRadius:12, padding:'1.25rem' }}>
           <div style={{ fontSize:10, letterSpacing:'1.5px', color:'#7a8fa0', fontWeight:700, marginBottom:12 }}>{t.compTitle}</div>
@@ -151,9 +184,7 @@ export const ComparisonPanel: React.FC<ComparisonPanelProps> = ({
               sub={diff>0?(lang==='tr'?'Artış':lang==='ar'?'زيادة':'Increase'):(diff<0?(lang==='tr'?'Azalış':lang==='ar'?'انخفاض':'Decrease'):(lang==='tr'?'Değişim yok':lang==='ar'?'لا تغيير':'No change'))}/>
           </div>
           <div style={{ marginTop:12, fontSize:14, color:'#7a8fa0', padding:'10px 14px', background:'rgba(255,255,255,.04)', borderRadius:8, lineHeight:1.6 }}>
-            {Math.abs(diff) >= 5
-              ? `⚠️ ${lang==='tr'?`${Math.abs(diff).toFixed(1)}° değişim tespit edildi. FTR Uzman Hekimine başvurun.`:lang==='ar'?`تم اكتشاف تغيير ${Math.abs(diff).toFixed(1)}°. استشر طبيب العلاج الطبيعي.`:`${Math.abs(diff).toFixed(1)}° change detected. Consult your specialist.`}`
-              : `✅ ${lang==='tr'?`${Math.abs(diff).toFixed(1)}° fark klinik olarak kabul edilebilir aralıkta.`:lang==='ar'?`فرق ${Math.abs(diff).toFixed(1)}° ضمن النطاق المقبول سريريًا.`:`${Math.abs(diff).toFixed(1)}° difference is within clinically acceptable range.`}`}
+            {lang==='tr'?'Ölçüm farkı tek başına klinik değişimi göstermez. Aynı seviyelerin ve çekim yönünün kullanıldığını kontrol edin.':lang==='ar'?'تحقق من تطابق المستويات واتجاه التصوير. الفرق العددي وحده لا يثبت تغيراً سريرياً.':'Check that levels and image views match. The difference alone cannot establish clinical change.'}
           </div>
         </div>
       )}

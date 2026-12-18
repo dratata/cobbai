@@ -14,7 +14,8 @@
  *   - Cobb angle is within physiological range [0, 120]
  */
 
-import { isValidNormLine } from '@/lib/lineGeometry';
+import { isValidNormLine, type ImageSize } from '@/lib/lineGeometry';
+import { computeLiveCobb, normaliseCurveEndplates } from '@/lib/cobbCalculation';
 import type { SpineAnalysisResult, CurveResult, FootAnalysisResult } from '@/types';
 
 // ── Validation result ─────────────────────────────────────────
@@ -26,6 +27,16 @@ export interface ValidationOutcome {
 }
 
 // ── Individual curve validation ───────────────────────────────
+
+function hasFiniteCorners(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const corners = value as Record<string, unknown>;
+  return ['ul', 'ur', 'll', 'lr'].every(key => {
+    const point = corners[key];
+    return Array.isArray(point) && point.length === 2
+      && point.every(coord => typeof coord === 'number' && Number.isFinite(coord));
+  });
+}
 
 function validateCurve(curve: unknown, idx: number): ValidationOutcome {
   const errors:   string[] = [];
@@ -52,6 +63,11 @@ function validateCurve(curve: unknown, idx: number): ValidationOutcome {
   // Validate lines only when no corners are provided as fallback.
   const hasUpperCorners = c['upper_corners'] && typeof c['upper_corners'] === 'object';
   const hasLowerCorners = c['lower_corners'] && typeof c['lower_corners'] === 'object';
+  for (const key of ['upper_corners', 'lower_corners']) {
+    if (c[key] != null && !hasFiniteCorners(c[key])) {
+      errors.push(`${prefix}: ${key} must contain four finite coordinate pairs`);
+    }
+  }
   if (!hasUpperCorners && !isValidNormLine(c['upper_line'])) {
     errors.push(`${prefix}: upper_corners and upper_line are both missing/invalid`);
   }
@@ -152,13 +168,14 @@ function clampLine(line: unknown): { x1:number; y1:number; x2:number; y2:number 
  */
 function repairCurve(curve: CurveResult): { curve: CurveResult; warnings: string[] } {
   const warnings: string[] = [];
-  let c = { ...curve };
+  const c = { ...curve };
+  // A remote response cannot attest that a clinician edited these lines.
+  delete c.manually_corrected;
+  delete c.correction_timestamp;
 
   // Ensure cobb_angle has a numeric default — local geometry will overwrite it
   // in processSpineResult. API no longer required to return this field.
-  if (typeof (c as unknown as Record<string,unknown>).cobb_angle !== 'number') {
-    (c as unknown as Record<string,unknown>).cobb_angle = 0;
-  }
+  if (!Number.isFinite(c.cobb_angle) || c.cobb_angle<0 || c.cobb_angle>120) c.cobb_angle=0;
 
   // 1. Clamp line coordinates (only if lines are present; corners may be used instead)
   if (c.upper_line) c.upper_line = clampLine(c.upper_line) as typeof c.upper_line;
@@ -171,7 +188,7 @@ function repairCurve(curve: CurveResult): { curve: CurveResult; warnings: string
   //    (image y-axis: 0 = top of image, 1 = bottom)
   const upperMidY = (c.upper_line.y1 + c.upper_line.y2) / 2;
   const lowerMidY = (c.lower_line.y1 + c.lower_line.y2) / 2;
-  if (upperMidY > lowerMidY + 0.04) {
+  if (isValidNormLine(c.upper_line) && isValidNormLine(c.lower_line) && upperMidY > lowerMidY + 0.04) {
     warnings.push(
       `Upper endplate (y≈${upperMidY.toFixed(2)}) is below lower (y≈${lowerMidY.toFixed(2)}) — auto-swapping lines and vertebra names.`
     );
@@ -199,7 +216,7 @@ function repairCurve(curve: CurveResult): { curve: CurveResult; warnings: string
  * Applies automatic repairs for common AI output errors.
  */
 export function safeParseSpineResult(
-  raw: unknown
+  raw: unknown, size?: ImageSize
 ): { result: SpineAnalysisResult; outcome: ValidationOutcome } | null {
   const outcome = validateSpineResult(raw);
 
@@ -209,15 +226,20 @@ export function safeParseSpineResult(
   const r = raw as Partial<SpineAnalysisResult>;
 
   // Repair curves: clamp, auto-swap, tilt-check
-  const rawCurves = Array.isArray(r.curves) ? (r.curves as CurveResult[]) : [];
+  const rawCurves = r.is_valid_xray && Array.isArray(r.curves) ? r.curves : [];
   const repairedCurves: CurveResult[] = [];
-  rawCurves.forEach((curve, idx) => {
+  for (const [idx, curve] of rawCurves.entries()) {
     const { curve: fixed, warnings: repairWarnings } = repairCurve(curve);
+    if (size) {
+      const {upper_line:upper,lower_line:lower}=normaliseCurveEndplates(fixed);
+      if (!Number.isFinite(computeLiveCobb(upper,lower,size)) ||
+          upper.y1+upper.y2 >= lower.y1+lower.y2) return null;
+    }
     repairedCurves.push(fixed);
     if (repairWarnings.length) {
       repairWarnings.forEach(w => outcome.warnings.push(`Curve ${idx + 1}: ${w}`));
     }
-  });
+  }
 
   const result: SpineAnalysisResult = {
     is_valid_xray:           r.is_valid_xray ?? false,

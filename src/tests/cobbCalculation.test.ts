@@ -156,13 +156,37 @@ describe('processSpineResult', () => {
 
 describe('computeLiveCobb (drag editor)', () => {
   it('valid lines → returns correct angle', () => {
-    const c = computeLiveCobb(hLine(0.2), tLine(0.7, 30));
+    const c = computeLiveCobb(hLine(0.2), tLine(0.45, 30),{naturalWidth:1000,naturalHeight:1000});
     expect(c).toBeCloseTo(30, 0);
   });
 
-  it('zero-length line → returns 0 (no crash)', () => {
+  it('a zero-length line has no angle', () => {
     const zero: NormLine = { x1:0.5, y1:0.5, x2:0.5, y2:0.5 };
-    expect(computeLiveCobb(zero, hLine(0.7))).toBe(0);
+    expect(computeLiveCobb(zero, hLine(0.7),{naturalWidth:1000,naturalHeight:2000})).toBeNaN();
+  });
+  it.each([[1000,2000],[2000,1000],[1237,3171],[800,800]])('preserves known pixel angles on %i × %i', (naturalWidth,naturalHeight)=>{
+    const size={naturalWidth,naturalHeight};
+    for(let deg=0;deg<=90;deg+=.25){
+      const rad=deg*Math.PI/180;
+      const line={x1:.2,y1:.5,x2:.2+250*Math.cos(rad)/naturalWidth,y2:.5+250*Math.sin(rad)/naturalHeight};
+      expect(Math.abs(computeLiveCobb(hLine(.1),line,size)-deg)).toBeLessThan(.050001);
+    }
+  });
+  it('keeps a saved correction even when old corners, slopes and estimates disagree',()=>{
+    const curve=makeCurve({manually_corrected:true,upper_line:hLine(.2),lower_line:hLine(.8),
+      upper_corners:{ul:[.1,.1],ur:[.3,.3],ll:[.1,.2],lr:[.3,.4]}});
+    const result=processSpineResult({...makeResult([curve]),treatment_plan:'old recommendation'},'tr','','','',{naturalWidth:500,naturalHeight:1200});
+    expect(result.processedCurves[0]).toMatchObject({cobb_angle:0,upper_line:hLine(.2),lower_line:hLine(.8)});
+    expect(result.treatmentPlan).toBe('');
+  });
+  it('does not generate recommendations from an unresolved discrepancy',()=>{
+    const result=processSpineResult({...makeResult([makeCurve({cobb_angle:70})]),treatment_plan:'unverified'});
+    expect(result.isReliable).toBe(false);
+    expect(result.treatmentPlan).toBe('');
+  });
+  it('flags parallel endpoints that disagree with the reported estimate',()=>{
+    const result=validateAndFinaliseCobb(makeCurve({upper_line:hLine(.2),lower_line:hLine(.8)}));
+    expect(result).toMatchObject({geometryCobb:0,isConsistent:false,discrepancyDeg:28});
   });
 });
 

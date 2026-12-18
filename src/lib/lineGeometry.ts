@@ -27,6 +27,19 @@ export function lineVector(line: NormLine): { dx: number; dy: number } {
   return { dx: line.x2 - line.x1, dy: line.y2 - line.y1 };
 }
 
+export type ImageSize = { naturalWidth:number; naturalHeight:number };
+
+/** Normalized X and Y have different units unless the image is square. */
+export function pixelLine(line:NormLine, size:ImageSize):NormLine {
+  const {naturalWidth:w,naturalHeight:h}=size;
+  return {x1:line.x1*w,y1:line.y1*h,x2:line.x2*w,y2:line.y2*h};
+}
+
+export function endplateTilt(line:NormLine,size:ImageSize):number {
+  const angle=lineInclinationDeg(pixelLine(line,size));
+  return angle>90?angle-180:angle< -90?angle+180:angle;
+}
+
 /** True if the line has non-zero length (both endpoints differ) */
 export function isValidLine(line: NormLine): boolean {
   const { dx, dy } = lineVector(line);

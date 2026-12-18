@@ -5,6 +5,8 @@ import type {
 } from '@/types';
 import type { ProcessedSpineResult } from '@/lib/cobbCalculation';
 import type { ValidationOutcome } from '@/lib/validateAIResponse';
+import { localDate } from '@/lib/studyArchive';
+import { emptyManualWorkspace,type ManualWorkspace } from '@/lib/manualWorkspace';
 
 function safeGet(storage: Storage, key: string): string | null {
   try { return storage.getItem(key); } catch { return null; }
@@ -23,10 +25,11 @@ export interface ImageControls {
   showVertebraLabels:  boolean;
   /** Show apical vertebra diamond ◇ on overlay */
   showApexLabel:       boolean;
+  inverted:           boolean;
 }
 
 export const DEFAULT_CONTROLS: ImageControls = {
-  brightness: 0, contrast: 100, overlayOpacity: 100, zoom: 1.0,
+  brightness: 0, contrast: 100, overlayOpacity: 100, zoom: 1.0, inverted:false,
   showOverlay: true,
   showVertebraLabels: true,  // ON by default — T6/T7/T8 labels appear without API calls
   showApexLabel: true,
@@ -41,6 +44,7 @@ export interface AppState {
 
   /* ── Image ────────────────────────────────── */
   loadedImage:       LoadedImage | null;
+  imageRevision:     number;
   qualityReport:     ImageQualityReport | null;
   isPreprocessing:   boolean;
 
@@ -52,11 +56,14 @@ export interface AppState {
   validationOutcome: ValidationOutcome | null;
   analyzeError:      string | null;
   patientAge:        string;
+  patientCode:       string;
+  examDate:          string;
   patientGender:     string;
   risserStage:       string;
 
   /* ── Manual correction ────────────────────── */
   correction:        CorrectionState | null;
+  manualWorkspace:   ManualWorkspace;
   showCorrection:    boolean;
 
   /* ── Image controls ───────────────────────── */
@@ -91,8 +98,10 @@ export interface AppState {
   setFootResult:     (r: FootAnalysisResult | null) => void;
   setAnalyzeError:   (e: string | null) => void;
   setPatient:        (age: string, gender: string, risser?: string) => void;
+  setEncounter:      (code:string, date:string) => void;
 
   setCorrection:     (c: CorrectionState | null) => void;
+  setManualWorkspace:(workspace:ManualWorkspace)=>void;
   setShowCorrection: (v: boolean) => void;
 
   setControls:       (c: Partial<ImageControls>) => void;
@@ -116,38 +125,57 @@ export const useMeasurementStore = create<AppState>((set) => ({
   language:         (safeGet(localStorage, 'cobbai_lang') as AppLanguage) ?? 'tr',
   consentGiven:     safeGet(sessionStorage, 'cobbai_role') === 'doctor',
   onboardingDone:   !!safeGet(localStorage, 'cobbai_onboard'),
-  loadedImage:      null, qualityReport:    null, isPreprocessing:  false,
+  loadedImage:      null, imageRevision:0, qualityReport:    null, isPreprocessing:  false,
   isAnalyzing:      false,
   spineResult:      null, processedSpine:   null, footResult:       null,
   validationOutcome:null, analyzeError:     null,
-  patientAge: '', patientGender: '', risserStage: '',
-  correction: null, showCorrection: false,
+  patientAge: '', patientGender: '', risserStage: '', patientCode:'', examDate:localDate(),
+  correction: null, showCorrection: false, manualWorkspace:emptyManualWorkspace(),
   controls: { ...DEFAULT_CONTROLS },
   showReport: false, showComparison: false, showHistory: false,
   doctorNotes: '',
   history: [],
   lightMode: safeGet(localStorage, 'cobbai_theme') === 'light',
 
-  setModality: (m) => set({ modality:m, spineResult:null, processedSpine:null, footResult:null, correction:null, showCorrection:false, isAnalyzing:false, analyzeError:null }),
+  setModality: (m) => set(s => s.modality === m ? s : ({
+    modality:m, loadedImage:null, qualityReport:null, spineResult:null, processedSpine:null,
+    manualWorkspace:emptyManualWorkspace(),
+    footResult:null, validationOutcome:null, correction:null, showCorrection:false,
+    isAnalyzing:false, isPreprocessing:false, analyzeError:null, doctorNotes:'',
+    showReport:false, showComparison:false, showHistory:false, controls:{ ...DEFAULT_CONTROLS },
+  })),
   setLanguage: (l) => { safeSet(localStorage, 'cobbai_lang', l); set({ language:l }); },
   setConsent:  (v) => set({ consentGiven:v }),
   setOnboardingDone: (v) => { if(v) { try { localStorage.setItem('cobbai_onboard','1'); } catch { /* quota */ } } set({ onboardingDone:v }); },
 
-  setLoadedImage: (img) => set({
+  setLoadedImage: (img) => set(s=>({
+    imageRevision:s.imageRevision+1,
     loadedImage:img, spineResult:null, processedSpine:null, footResult:null,
+    manualWorkspace:emptyManualWorkspace(),
     correction:null, showCorrection:false, analyzeError:null, qualityReport:null,
-    doctorNotes:'', showReport:false, showComparison:false,
-  }),
+    validationOutcome:null, isAnalyzing:false,
+    controls:{ ...DEFAULT_CONTROLS }, doctorNotes:'', showReport:false, showComparison:false, showHistory:false,
+  })),
   setQualityReport:  (r) => set({ qualityReport:r }),
   setPreprocessing:  (v) => set({ isPreprocessing:v }),
   setAnalyzing:      (v) => set({ isAnalyzing:v }),
 
   setSpineResult: (r, p, o) => set({ spineResult:r, processedSpine:p, validationOutcome:o, analyzeError:null, correction:null, showCorrection:false, footResult:null }),
   setFootResult:  (r) => set({ footResult:r, analyzeError:null }),
-  setAnalyzeError:(e) => set({ analyzeError:e, isAnalyzing:false }),
-  setPatient:     (age, gender, risser) => set({ patientAge:age, patientGender:gender, risserStage:risser??'' }),
+  setAnalyzeError:(e) => set(e === null ? { analyzeError:null } : { analyzeError:e, isAnalyzing:false }),
+  setPatient: (age, gender, risser) => set(s => {
+    const nextRisser = risser ?? s.risserStage;
+    if (s.patientAge === age && s.patientGender === gender && s.risserStage === nextRisser) return s;
+    return {
+      patientAge:age, patientGender:gender, risserStage:nextRisser,
+      spineResult:null, processedSpine:null, footResult:null, validationOutcome:null,
+      correction:null, showCorrection:false, showReport:false, showComparison:false, analyzeError:null,
+    };
+  }),
+  setEncounter: (code,date) => set({patientCode:code,examDate:date}),
 
   setCorrection:     (c) => set({ correction:c }),
+  setManualWorkspace:(workspace)=>set({manualWorkspace:workspace}),
   setShowCorrection: (v) => set({ showCorrection:v }),
 
   setControls:    (c) => set(s => ({ controls:{ ...s.controls, ...c } })),
@@ -168,22 +196,27 @@ export const useMeasurementStore = create<AppState>((set) => ({
   }),
 
   resetImage: () => set({
+    manualWorkspace:emptyManualWorkspace(),
     loadedImage:null, qualityReport:null,
-    spineResult:null, processedSpine:null, footResult:null,
-    correction:null, showCorrection:false, analyzeError:null,
-    controls:{ ...DEFAULT_CONTROLS }, doctorNotes:'',
-    showReport:false, showComparison:false,
-  }),
-  resetAll: () => set({
-    loadedImage:null, qualityReport:null,
+    validationOutcome:null, isAnalyzing:false, isPreprocessing:false,
     spineResult:null, processedSpine:null, footResult:null,
     correction:null, showCorrection:false, analyzeError:null,
     controls:{ ...DEFAULT_CONTROLS }, doctorNotes:'',
     showReport:false, showComparison:false, showHistory:false,
-    patientAge:'', patientGender:'', risserStage:'',
   }),
+  resetAll: () => set(s=>({
+    imageRevision:s.imageRevision+1,
+    manualWorkspace:emptyManualWorkspace(),
+    loadedImage:null, qualityReport:null,
+    validationOutcome:null, isAnalyzing:false, isPreprocessing:false, history:[],
+    spineResult:null, processedSpine:null, footResult:null,
+    correction:null, showCorrection:false, analyzeError:null,
+    controls:{ ...DEFAULT_CONTROLS }, doctorNotes:'',
+    showReport:false, showComparison:false, showHistory:false,
+    patientAge:'', patientGender:'', risserStage:'', patientCode:'', examDate:localDate(),
+  })),
 }));
 
 export function selectCanAnalyze(s: AppState): boolean {
-  return s.consentGiven && s.loadedImage !== null && !s.isAnalyzing;
+  return s.consentGiven && s.loadedImage !== null && !s.isAnalyzing && !s.isPreprocessing;
 }

@@ -367,8 +367,8 @@ export const CobbOverlay: React.FC<CobbOverlayProps> = ({
         const a1  = Math.atan2(pU.mid.y - inter.y, pU.mid.x - inter.x);
         const a2  = Math.atan2(pL.mid.y - inter.y, pL.mid.x - inter.x);
         let diff  = a2 - a1;
-        while (diff >  Math.PI) diff -= 2 * Math.PI;
-        while (diff < -Math.PI) diff += 2 * Math.PI;
+        while (diff >  Math.PI/2) diff -= Math.PI;
+        while (diff < -Math.PI/2) diff += Math.PI;
         const arcR = Math.max(cssH * 0.06, 18);
 
         // Arc stroke only — NO filled wedge.
@@ -395,7 +395,7 @@ export const CobbOverlay: React.FC<CobbOverlayProps> = ({
 
       // Cobb angle label
       const fs  = Math.max(15, Math.round(cssW * 0.038));
-      drawLabelBox(ctx, `${curve.cobb_angle}°`, col, labelX, labelY, fs, 'center', cssW, cssH);
+      drawLabelBox(ctx, `${curve.validation.geometryCobb}°`, col, labelX, labelY, fs, 'center', cssW, cssH);
 
       // ── 4. Side labels with collision avoidance ────────────
       // Estimate box dimensions (monospace ~0.65× font width per char)

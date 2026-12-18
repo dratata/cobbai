@@ -152,4 +152,8 @@ export function clearAllLocalData(): void {
   try { sessionStorage.removeItem('cobbai_role'); } catch { /* ITP */ }
   // cobbai_onboard lives in localStorage (not sessionStorage)
   try { localStorage.removeItem('cobbai_onboard'); } catch { /* ITP */ }
+  // New patient-linked archive and saved consent/preferences are local data too.
+  for(const key of ['cobbai_studies_v1','cobbai_kvkk','cobbai_lang','cobbai_theme']){
+    localStorage.removeItem(key);
+  }
 }

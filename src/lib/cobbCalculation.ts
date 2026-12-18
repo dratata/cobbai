@@ -12,7 +12,7 @@
 import {
   cobbAngleFromLines,
   cobbAngleFromSlopes,
-  isValidNormLine,
+  isValidNormLine, pixelLine, endplateTilt, type ImageSize,
 } from '@/lib/lineGeometry';
 import { getSpineRecs } from '@/lib/clinicalRules';
 import type { CurveResult, NormLine, SpineAnalysisResult } from '@/types';
@@ -38,7 +38,7 @@ export function classifyCobb(deg: number): CurveResult['severity'] {
 // ── Validation result ─────────────────────────────────────────
 
 export interface CobbValidationResult {
-  /** Final Cobb angle to display (geometry-computed, not raw AI value) */
+  /** Automated estimate, or the measured angle after manual correction. */
   displayCobb: number;
 
   /** Raw AI-reported value (for audit trail) */
@@ -57,16 +57,8 @@ export interface CobbValidationResult {
   warnings: string[];
 }
 
-/**
- * Validates and finalises the Cobb angle for a single curve.
- *
- * Priority order for the displayed value:
- * 1. Geometry-computed Cobb (most reliable — derived from coordinate math)
- * 2. AI-reported Cobb (fallback if coords are invalid)
- *
- * This function NEVER silently returns a wrong value.
- */
-export function validateAndFinaliseCobb(curve: CurveResult): CobbValidationResult {
+/** Keep the automated estimate separate from the independent line measurement. */
+export function validateAndFinaliseCobb(curve: CurveResult,size?:ImageSize): CobbValidationResult {
   const warnings: string[] = [];
 
   // ── Step 1: Validate coordinate lines ──────────────────────
@@ -83,10 +75,9 @@ export function validateAndFinaliseCobb(curve: CurveResult): CobbValidationResul
   let geometryIsReliable = false;  // true only when valid lines produce a plausible angle
 
   if (upperValid && lowerValid) {
-    geometryCobb       = cobbAngleFromLines(curve.upper_line, curve.lower_line);
-    // Only treat geometry as reliable if it gives a clinically non-trivial angle
-    // OR the AI also reports a small angle (both agree the spine is near-straight)
-    geometryIsReliable = geometryCobb > 0.5 || aiReportedCobb < 3;
+    geometryCobb = size ? computeLiveCobb(curve.upper_line,curve.lower_line,size)
+      : cobbAngleFromLines(curve.upper_line,curve.lower_line);
+    geometryIsReliable = Number.isFinite(geometryCobb);
   } else if (
     typeof curve.upper_slope_deg === 'number' &&
     typeof curve.lower_slope_deg === 'number' &&
@@ -108,7 +99,8 @@ export function validateAndFinaliseCobb(curve: CurveResult): CobbValidationResul
   }
 
   // ── Step 3: Cross-check AI reported vs geometry ─────────────
-  const discrepancy = Math.abs(aiReportedCobb - geometryCobb);
+  const discrepancy = aiReportedCobb>0 && !curve.manually_corrected
+    ? Math.abs(aiReportedCobb - geometryCobb) : 0;
   const isConsistent = discrepancy <= CONSISTENCY_THRESHOLD_DEG;
 
   if (geometryIsReliable && !isConsistent) {
@@ -137,26 +129,16 @@ export function validateAndFinaliseCobb(curve: CurveResult): CobbValidationResul
   }
 
   // ── Step 5: Choose display value ───────────────────────────
-  // Primary = AI-reported cobb_angle (the radiologist's visual measurement).
-  // AI measures directly from the image using visual assessment of endplate tilt —
-  // this is the same method a physician uses at the lightbox.
-  //
-  // Local geometry (from corner coordinates) is used as a cross-check:
-  // if the two values differ >5° a warning prompts manual verification.
-  // displayCobb = AI value so the physician sees what the AI directly measured.
-  //
-  // Fallback: if AI returns 0 or missing (placeholder echo), use local geometry
-  // when it is reliable, otherwise show 0 with a warning.
-  const displayCobb = aiReportedCobb > 0
+  const displayCobb = !curve.manually_corrected && aiReportedCobb > 0
     ? aiReportedCobb
     : (geometryIsReliable ? geometryCobb : 0);
 
   return {
     displayCobb,
     aiReportedCobb,                                          // kept for audit trail
-    geometryCobb:   isNaN(geometryCobb) ? 0 : geometryCobb, // local geometry
+    geometryCobb,
     discrepancyDeg: geometryIsReliable ? discrepancy : 0,
-    isConsistent:   geometryIsReliable ? isConsistent : true,
+    isConsistent:   geometryIsReliable && upperValid && lowerValid && isConsistent,
     warnings,
   };
 }
@@ -176,40 +158,9 @@ export interface ProcessedSpineResult {
   imagingIndications:     string;
 }
 
-/**
- * GPT patch: normaliseCurveEndplates
- * When the AI returns 4-corner data, derive the endplate lines directly from
- * the superior corners (upper) and inferior corners (lower) instead of using
- * the AI-supplied slope metadata. This reduces endplate drift.
- */
-/**
- * Reconstruct an endplate line using the AI's measured slope and the
- * horizontal extent from the corner coordinates.
- *
- * Why: The AI reports both corner positions (for the vertebra box) and a
- * slope angle (for the Cobb measurement). The drawn endplate line should
- * exactly reflect the slope the AI measured — not the raw corner-to-corner
- * angle, which can differ due to small corner placement errors.
- *
- * Method: keep x1, x2 from the base line (corners); compute y1, y2 by
- * applying tan(slopeDeg) around the vertical midpoint of the line.
- */
-function applyAISlope(base: NormLine, slopeDeg: number): NormLine {
-  const { x1, x2 } = base;
-  const midY    = (base.y1 + base.y2) / 2;       // anchor at vertical midpoint
-  const halfDx  = (x2 - x1) / 2;
-  const rad     = slopeDeg * Math.PI / 180;
-  return {
-    x1,
-    y1: midY - halfDx * Math.tan(rad),
-    x2,
-    y2: midY + halfDx * Math.tan(rad),
-  };
-}
-
-
+/** Keep the actual endpoints. Slope metadata is an independent cross-check. */
 export function normaliseCurveEndplates(curve: CurveResult): CurveResult {
-  // Build base lines from corner coordinates
+  if(curve.manually_corrected)return curve;
   const upperFromCorners: NormLine | null = curve.upper_corners
     ? { x1: curve.upper_corners.ul[0], y1: curve.upper_corners.ul[1],
         x2: curve.upper_corners.ur[0], y2: curve.upper_corners.ur[1] }
@@ -228,30 +179,11 @@ export function normaliseCurveEndplates(curve: CurveResult): CurveResult {
     ? lowerFromCorners
     : (isValidNormLine(curve.lower_line) ? curve.lower_line : null);
 
-  // Check whether the AI provided meaningful (non-zero) slope values
-  const hasSlopes =
-    typeof curve.upper_slope_deg === 'number' &&
-    typeof curve.lower_slope_deg === 'number' &&
-    !(curve.upper_slope_deg === 0 && curve.lower_slope_deg === 0);
-
-  // If AI supplied slope angles, rebuild lines so the drawn endplate EXACTLY
-  // matches the angle the AI measured (same horizontal span, AI-corrected tilt).
-  // This ensures the displayed Cobb arc is geometrically consistent with the
-  // AI's cobb_angle = |upper_slope - lower_slope|.
-  const upper_line = upperBase
-    ? (hasSlopes ? applyAISlope(upperBase, curve.upper_slope_deg!) : upperBase)
-    : curve.upper_line;
-
-  const lower_line = lowerBase
-    ? (hasSlopes ? applyAISlope(lowerBase, curve.lower_slope_deg!) : lowerBase)
-    : curve.lower_line;
-
-  return { ...curve, upper_line, lower_line };
+  return {...curve,upper_line:upperBase??curve.upper_line,lower_line:lowerBase??curve.lower_line};
 }
 
 /**
- * Process a raw AI response into a clinically validated result.
- * Geometry-computed Cobb is used for display (not raw AI value).
+ * Compare automated values to the image-space geometry before display.
  * Clinical text is generated locally from clinicalRules.ts.
  */
 export function processSpineResult(
@@ -259,7 +191,8 @@ export function processSpineResult(
   lang: Lang = 'en',
   patientAge?: string,
   patientGender?: string,
-  risserStage?: string
+  risserStage?: string,
+  size?: ImageSize
 ): ProcessedSpineResult {
   const allWarnings: string[] = [];
   let isReliable = raw.is_valid_xray;
@@ -268,30 +201,32 @@ export function processSpineResult(
     allWarnings.push('Image quality unacceptable — measurement may be unreliable.');
     isReliable = false;
   } else if (raw.image_quality === 'poor') {
+    isReliable=false;
     allWarnings.push('Image quality poor — please verify measurement manually.');
   }
 
   if (raw.measurement_confidence === 'low') {
+    isReliable=false;
     allWarnings.push('AI confidence is low — manual verification required.');
   }
 
-  // GPT patch: derive endplate lines from 4-corner data when available (reduces drift)
   const processedCurves = (raw.curves || []).map(rawCurve => {
     const curve = normaliseCurveEndplates(rawCurve);
-    const validation = validateAndFinaliseCobb(curve);
+    const validation = validateAndFinaliseCobb(curve,size);
 
-    // Update display value to geometry-computed (safer than raw AI)
+
     const corrected: CurveResult = {
       ...curve,
       cobb_angle:  validation.displayCobb,
       severity:    classifyCobb(validation.displayCobb),
-      slope_delta_deg: Math.abs(
+      ...(size?{upper_slope_deg:endplateTilt(curve.upper_line,size),lower_slope_deg:endplateTilt(curve.lower_line,size)}:{}),
+      slope_delta_deg: size?validation.geometryCobb:Math.abs(
         (curve.upper_slope_deg ?? 0) - (curve.lower_slope_deg ?? 0)
       ),
     };
 
     allWarnings.push(...validation.warnings);
-    if (!validation.isConsistent) isReliable = false;
+    if (!validation.isConsistent || validation.warnings.length) isReliable = false;
 
     return { ...corrected, validation };
   });
@@ -299,19 +234,14 @@ export function processSpineResult(
   // Generate clinical text locally (no API tokens)
   const primaryCobb   = processedCurves[0]?.cobb_angle ?? 0;
   const primaryLoc    = processedCurves[0]?.curve_location ?? 'thoracic';
-  const localRecs = primaryCobb > 0
+  const needsReview = !raw.is_valid_xray || raw.image_quality==='unacceptable' ||
+    processedCurves.some(c=>!c.validation.isConsistent);
+  const localRecs = isReliable && !needsReview && primaryCobb > 0
     ? getSpineRecs(primaryCobb, primaryLoc, lang, patientAge, patientGender, risserStage)
     : { overallDescription: '', ageBasedRecommendation: '', treatmentPlan: '', followupPlan: '', imagingIndications: '' };
 
-  // Also include AI-generated text as fallback if local is empty and AI provided it
-  return {
-    raw, processedCurves, allWarnings, isReliable,
-    overallDescription:     localRecs.overallDescription     || raw.overall_description     || '',
-    ageBasedRecommendation: localRecs.ageBasedRecommendation || raw.age_based_recommendation || '',
-    treatmentPlan:          localRecs.treatmentPlan          || raw.treatment_plan           || '',
-    followupPlan:           localRecs.followupPlan           || raw.followup_plan            || '',
-    imagingIndications:     localRecs.imagingIndications     || raw.imaging_indications      || '',
-  };
+  // Never fall back to a model-generated treatment plan, even on zero angles.
+  return {raw,processedCurves,allWarnings,isReliable,...localRecs};
 }
 
 // ── Manual correction ─────────────────────────────────────────
@@ -320,15 +250,17 @@ export function processSpineResult(
  * Compute live Cobb angle from manually adjusted endplate lines.
  * Used in the drag-correction workflow.
  */
-export function computeLiveCobb(upperLine: NormLine, lowerLine: NormLine): number {
-  // No bounds check here: this is called on every drag frame.
-  // Coordinates come from canvasToNorm() which already clamps to [0,1].
-  // We only guard against zero-length (degenerate) lines.
-  const result = cobbAngleFromLines(upperLine, lowerLine);
-  return isNaN(result) ? 0 : result;
+export function computeLiveCobb(upperLine: NormLine, lowerLine: NormLine,size:ImageSize): number {
+  const {naturalWidth:w,naturalHeight:h}=size;
+  if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return NaN;
+  for(const line of [upperLine,lowerLine]){
+    if(!isValidNormLine(line)||[line.x1,line.y1,line.x2,line.y2].some(n=>n<0||n>1))return NaN;
+    if(Math.hypot((line.x2-line.x1)*w,(line.y2-line.y1)*h)<1-1e-9)return NaN;
+  }
+  return cobbAngleFromLines(pixelLine(upperLine,size),pixelLine(lowerLine,size));
 }
 
-// ── Growth progression (Lonstein & Carlson 1992) ──────────────
+// Legacy heuristic kept for compatibility. Not a validated clinical score.
 
 export type ProgressionRisk = 'low' | 'medium' | 'high';
 
@@ -357,6 +289,7 @@ const PROGRESSION_TEXT: Record<Lang, Record<ProgressionRisk, { description: stri
   },
 };
 
+/** @deprecated Not intended for clinical decisions or display. Use roadmap after clinician review. */
 export function estimateProgressionRisk(
   cobbDeg: number,
   ageYears: number,

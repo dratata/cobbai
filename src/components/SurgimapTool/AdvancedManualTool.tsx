@@ -1,542 +1,411 @@
-/**
- * AdvancedManualTool.tsx
- *
- * PACS-style pan/zoom manual Cobb angle measurement tool.
- * ZERO API COST — fully local, deterministic.
- *
- * Controls:
- *   Left-click  → place endplate point (up to 4)
- *   Scroll      → zoom in / out around cursor
- *   Right-drag  → pan image
- *   R key / Reset button → clear points
- *
- * Workflow:
- *   1. Click 2 points on upper endplate (left → right)
- *   2. Click 2 points on lower endplate (left → right)
- *   3. Cobb angle is computed and displayed immediately
- */
-
-import React, { useRef, useEffect, useCallback, useState } from 'react';
-import { calculateCobbAngle } from '@/lib/spineMath';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { Point } from '@/lib/spineMath';
+import type { Lang } from '@/lib/i18n';
+import { emptyPointHistory, manualCobb, pixelSensitivity, pointHistoryReducer } from '@/lib/manualMeasurement';
+import { getWorkbenchCopy } from '@/lib/workbenchCopy';
+import { getProjectCopy } from '@/lib/projectCopy';
+import { completeManualMeasurements,emptyManualWorkspace,MAX_MANUAL_MEASUREMENTS,type ManualWorkspace } from '@/lib/manualWorkspace';
+import { createManualSnapshot } from '@/lib/manualSnapshot';
+import { lineTilt,rotateLine } from '@/lib/plateEvidence';
 
-interface AdvancedManualToolProps {
-  imageSrc: string;
-  naturalW: number;
-  naturalH: number;
-  lang?: string;
-  /** Hata 1 fix: pass image filter values from store so canvas matches the viewer */
-  brightness?: number;  // CSS brightness offset e.g. 18 → brightness(118%)
-  contrast?: number;    // CSS contrast percent e.g. 145 → contrast(145%)
-  onCobbMeasured?: (cobb: number, points: Point[]) => void;
-  onClose?: () => void;
+interface Props {
+  imageSrc:string; naturalW:number; naturalH:number; lang?:Lang;
+  brightness?:number; contrast?:number;
+  onCobbMeasured?:(angle:number|null, points:Point[]) => void;
+  onClose?:() => void;
+  initialPoints?:Point[];
+  workspace?:ManualWorkspace;
+  onWorkspaceChange?:(workspace:ManualWorkspace)=>void;
+  inverted?:boolean;
+  onInvert?:()=>void;
+  onReport?:(snapshot:string)=>void;
+  header?:React.ReactNode;
+}
+type View = { zoom:number; x:number; y:number };
+type Gesture = { kind:'add'|'drag'|'pan'; start:Point; last:Point; index:number; moved:boolean; origin:Point };
+const colors = ['#00e5ff','#00e5ff','#ff4fd8','#ff4fd8'];
+
+function drawMarks(ctx:CanvasRenderingContext2D, points:Point[], transform:(point:Point)=>Point, selected:number) {
+  ctx.save();
+  [0,2].forEach(i => {
+    if (points.length < i+2) return;
+    const a=transform(points[i]), b=transform(points[i+1]);
+    ctx.strokeStyle=colors[i]; ctx.lineWidth=2; ctx.beginPath();
+    ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+  });
+  points.forEach((point,i) => {
+    const p=transform(point);
+    ctx.fillStyle=colors[i]; ctx.strokeStyle=i===selected?'#fff':colors[i]; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(p.x,p.y,i===selected?9:6,0,Math.PI*2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(p.x,p.y,2,0,Math.PI*2); ctx.fill();
+    ctx.font='bold 12px system-ui'; ctx.fillText(String(i+1),p.x+10,p.y-10);
+  });
+  ctx.restore();
 }
 
-const POINT_COLOURS = ['#00e5ff', '#00e5ff', '#ff4fd8', '#ff4fd8'] as const;
-// POINT_LABELS removed (unused)
+interface ViewerState {
+  expanded:boolean; setExpanded:(value:boolean)=>void;
+  layer:string; setLayer:(value:string)=>void;
+  magnifier:boolean; setMagnifier:(value:boolean)=>void;
+}
+function SingleCobbTool({imageSrc,naturalW,naturalH,lang='tr',brightness=0,contrast=100,onCobbMeasured,onClose,initialPoints=[],workspace=emptyManualWorkspace(),inverted=false,onInvert,onReport,header,expanded,setExpanded,layer,setLayer,magnifier,setMagnifier}:Props&ViewerState) {
+  const text=getWorkbenchCopy(lang);
+  const extra=getProjectCopy(lang);
+  const canvasRef=useRef<HTMLCanvasElement>(null);
+  const rootRef=useRef<HTMLDivElement>(null);
+  const wheelRef=useRef<(event:WheelEvent)=>void>(()=>{});
+  const imageRef=useRef<HTMLImageElement|null>(null);
+  const callbackRef=useRef(onCobbMeasured);
+  const [history,dispatch]=useReducer(pointHistoryReducer,{...emptyPointHistory,present:initialPoints});
+  const [draft,setDraft]=useState<Point[]|null>(null);
+  const draftRef=useRef<Point[]|null>(null);
+  const points=draft??history.present;
+  const [selected,setSelected]=useState(-1);
+  const [panMode,setPanMode]=useState(false);
+  const [adjustLines,setAdjustLines]=useState(false);
+  const [loaded,setLoaded]=useState(false);
+  const hidden=layer==='hidden';
+  const layerText=lang==='tr'?['Çizimler','Etkin ölçüm','Tüm ölçümler','Çizimleri gizle','Görüntüleme modu. Düzenlemek için çizimleri gösterin.']:
+    lang==='ar'?['الرسومات','القياس النشط','كل القياسات','إخفاء الرسومات','للتعديل أظهر الرسومات']:
+    ['Drawings','Active measurement','All measurements','Hide drawings','Show drawings to edit the image.'];
+  const [cursor,setCursor]=useState<Point|null>(null);
+  const [error,setError]=useState('');
+  const [view,setViewState]=useState<View>({zoom:1,x:0,y:0});
+  const viewRef=useRef(view);
+  const autoFit=useRef(true);
+  const sizeRef=useRef({width:1,height:1});
+  const gestureRef=useRef<Gesture|null>(null);
+  const pointersRef=useRef(new Map<number,Point>());
+  const pinchRef=useRef<{distance:number;mid:Point}|null>(null);
+  const pinchedRef=useRef(false);
+  const angle=manualCobb(points);
+  const sensitivity=pixelSensitivity(points);
+  const setView=useCallback((next:View) => {autoFit.current=false;viewRef.current=next;setViewState(next);},[]);
+  const fit=useCallback(() => {
+    const {width,height}=sizeRef.current;
+    setView({zoom:Math.min(width/naturalW,height/naturalH)*0.88,x:0,y:0});
+    autoFit.current=true;
+  },[naturalW,naturalH,setView]);
+  const focusPoint=(p:Point)=>{
+    const zoom=Math.max(4,viewRef.current.zoom);
+    setCursor(null);
+    setView({zoom,x:(naturalW/2-p.x)*zoom,y:(naturalH/2-p.y)*zoom});
+    canvasRef.current?.focus({preventScroll:true});
+  };
+  const toImage=(p:Point):Point => {
+    const v=viewRef.current, s=sizeRef.current;
+    return {x:(p.x-(s.width-naturalW*v.zoom)/2-v.x)/v.zoom,y:(p.y-(s.height-naturalH*v.zoom)/2-v.y)/v.zoom};
+  };
+  const toScreen=(p:Point):Point => {
+    const v=viewRef.current,s=sizeRef.current;
+    return {x:p.x*v.zoom+(s.width-naturalW*v.zoom)/2+v.x,y:p.y*v.zoom+(s.height-naturalH*v.zoom)/2+v.y};
+  };
+  const clamp=(p:Point):Point => ({x:Math.max(0,Math.min(naturalW,p.x)),y:Math.max(0,Math.min(naturalH,p.y))});
+  const localPoint=(e:{clientX:number;clientY:number}):Point => {
+    const rect=canvasRef.current!.getBoundingClientRect();
+    return {x:e.clientX-rect.left,y:e.clientY-rect.top};
+  };
+  const zoomAt=(factor:number,center:Point) => {
+    const target=toImage(center), v=viewRef.current,s=sizeRef.current;
+    const zoom=Math.max(0.05,Math.min(20,v.zoom*factor));
+    setView({zoom,x:center.x-(s.width-naturalW*zoom)/2-target.x*zoom,y:center.y-(s.height-naturalH*zoom)/2-target.y*zoom});
+  };
+  useEffect(()=>{wheelRef.current=event=>{event.preventDefault();zoomAt(event.deltaY>0?0.9:1.1,localPoint(event));};});
+  useEffect(()=>{
+    const canvas=canvasRef.current;if(!canvas)return;
+    const wheel=(event:WheelEvent)=>wheelRef.current(event);
+    canvas.addEventListener('wheel',wheel,{passive:false});
+    return ()=>canvas.removeEventListener('wheel',wheel);
+  },[]);
 
-export const AdvancedManualTool: React.FC<AdvancedManualToolProps> = ({
-  imageSrc, naturalW, naturalH, lang = 'en',
-  brightness = 0, contrast = 100,
-  onCobbMeasured, onClose
-}) => {
-  const canvasRef  = useRef<HTMLCanvasElement>(null);
-  const imgRef     = useRef<HTMLImageElement | null>(null);
-  const stateRef   = useRef({
-    zoom:    1.0,
-    panX:    0,           // pan in canvas-pixel space
-    panY:    0,
-    points:  [] as Point[], // image-space points [0, naturalW/H]
-    isPanning: false,
-    lastX:   0,
-    lastY:   0,
-    cobb:    null as number | null,
-  });
-  const [cobb, setCobb]     = useState<number | null>(null);
-  const [ptCount, setPtCount] = useState(0);
-  const [imgLoaded, setImgLoaded] = useState(false);
-
-  // Load image
+  useEffect(() => {callbackRef.current=onCobbMeasured;},[onCobbMeasured]);
+  useEffect(() => {callbackRef.current?.(manualCobb(history.present),history.present);},[history.present]);
   useEffect(() => {
-    const img = new Image();
-    img.onload = () => { imgRef.current = img; setImgLoaded(true); };
-    img.src = imageSrc;
-  }, [imageSrc]);
-
-  // ── Coordinate transforms ─────────────────────────────────────
-  // All positions are in CSS (logical) pixels. DPR handled by ctx.scale in draw().
-
-  // CSS canvas pixels → image pixels
-  const cvs2img = useCallback((cx: number, cy: number): Point => {
-    const { zoom, panX, panY } = stateRef.current;
-    const cvs = canvasRef.current!;
-    const dpr  = window.devicePixelRatio || 1;
-    const cssW = cvs.width / dpr, cssH = cvs.height / dpr;
-    const imgW = naturalW * zoom, imgH = naturalH * zoom;
-    const originX = (cssW - imgW) / 2 + panX;
-    const originY = (cssH - imgH) / 2 + panY;
-    return { x: (cx - originX) / zoom, y: (cy - originY) / zoom };
-  }, [naturalW, naturalH]);
-
-  // image pixels → CSS canvas pixels
-  const img2cvs = useCallback((ix: number, iy: number): Point => {
-    const { zoom, panX, panY } = stateRef.current;
-    const cvs = canvasRef.current!;
-    const dpr  = window.devicePixelRatio || 1;
-    const cssW = cvs.width / dpr, cssH = cvs.height / dpr;
-    const imgW = naturalW * zoom, imgH = naturalH * zoom;
-    const originX = (cssW - imgW) / 2 + panX;
-    const originY = (cssH - imgH) / 2 + panY;
-    return { x: originX + ix * zoom, y: originY + iy * zoom };
-  }, [naturalW, naturalH]);
-
-  // ── Draw ──────────────────────────────────────────────────────
-  const draw = useCallback(() => {
-    const cvs = canvasRef.current;
-    const img = imgRef.current;
-    if (!cvs || !img) return;
-    const ctx = cvs.getContext('2d')!;
-    const { zoom, panX, panY, points } = stateRef.current;
-
-    // ── Retina/HiDPI fix: draw in CSS (logical) pixel space ──────
-    // cvs.width/height are physical pixels; scale context so all draw calls
-    // use CSS pixel coordinates — keeps lines sharp on high-DPI displays.
-    const dpr  = window.devicePixelRatio || 1;
-    const cssW = cvs.width  / dpr;
-    const cssH = cvs.height / dpr;
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, cssW, cssH);
-
-    // Draw image — Hata 1 fix: apply brightness/contrast so canvas matches the viewer
-    ctx.save();
-    const imgW = naturalW * zoom, imgH = naturalH * zoom;
-    const originX = (cssW - imgW) / 2 + panX;
-    const originY = (cssH - imgH) / 2 + panY;
-    const bVal = 100 + brightness;  // e.g. brightness offset 18 → brightness(118%)
-    const cVal = contrast;          // e.g. 145 → contrast(145%)
-    ctx.filter = `brightness(${bVal}%) contrast(${cVal}%)`;
-    ctx.drawImage(img, originX, originY, imgW, imgH);
-    ctx.filter = 'none';  // reset so overlays are not affected
-    ctx.restore();
-
-    // Draw endplate lines
-    if (points.length >= 2) {
-      const p1c = img2cvs(points[0].x, points[0].y);
-      const p2c = img2cvs(points[1].x, points[1].y);
-      ctx.save();
-      ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 2.5; ctx.setLineDash([]);
-      ctx.shadowColor = 'rgba(0,0,0,0.9)'; ctx.shadowBlur = 4;
-      ctx.beginPath(); ctx.moveTo(p1c.x, p1c.y); ctx.lineTo(p2c.x, p2c.y); ctx.stroke();
-      ctx.restore();
-    }
-    if (points.length >= 4) {
-      const p3c = img2cvs(points[2].x, points[2].y);
-      const p4c = img2cvs(points[3].x, points[3].y);
-      ctx.save();
-      ctx.strokeStyle = '#ff4fd8'; ctx.lineWidth = 2.5; ctx.setLineDash([]);
-      ctx.shadowColor = 'rgba(0,0,0,0.9)'; ctx.shadowBlur = 4;
-      ctx.beginPath(); ctx.moveTo(p3c.x, p3c.y); ctx.lineTo(p4c.x, p4c.y); ctx.stroke();
-      ctx.restore();
-    }
-
-    // Draw points
-    points.forEach((p, i) => {
-      const pc = img2cvs(p.x, p.y);
-      const col = POINT_COLOURS[i % POINT_COLOURS.length];
-      ctx.save();
-      ctx.beginPath(); ctx.arc(pc.x, pc.y, 7, 0, Math.PI * 2);
-      ctx.fillStyle = col + '33'; ctx.fill();
-      ctx.strokeStyle = col; ctx.lineWidth = 2.5;
-      ctx.shadowColor = 'rgba(0,0,0,0.9)'; ctx.shadowBlur = 6;
-      ctx.stroke();
-      // Cross
-      ctx.beginPath();
-      ctx.moveTo(pc.x - 5, pc.y); ctx.lineTo(pc.x + 5, pc.y);
-      ctx.moveTo(pc.x, pc.y - 5); ctx.lineTo(pc.x, pc.y + 5);
-      ctx.stroke();
-      ctx.restore();
-      // Label
-      ctx.save();
-      ctx.font = 'bold 10px ui-monospace,monospace'; ctx.textAlign = 'center';
-      ctx.shadowColor = 'rgba(0,0,0,1)'; ctx.shadowBlur = 5;
-      ctx.strokeStyle = 'rgba(0,0,0,0.9)'; ctx.lineWidth = 2; ctx.strokeText(`${i+1}`, pc.x, pc.y - 10);
-      ctx.fillStyle = col; ctx.fillText(`${i+1}`, pc.x, pc.y - 10);
-      ctx.restore();
+    let active=true;
+    const img=new Image();
+    img.onload=() => {if(active){imageRef.current=img;setLoaded(true);}};
+    img.onerror=() => {if(active)setError(text.exportError);};
+    img.src=imageSrc;
+    return () => {active=false;};
+  },[imageSrc,text.exportError]);
+  useEffect(() => {
+    const canvas=canvasRef.current;if(!canvas)return;
+    const observer=new ResizeObserver(() => {
+      const rect=canvas.getBoundingClientRect();
+      sizeRef.current={width:rect.width,height:rect.height};
+      canvas.width=Math.round(rect.width*devicePixelRatio); canvas.height=Math.round(rect.height*devicePixelRatio);
+      if(autoFit.current)fit();
+      else setViewState({...viewRef.current});
     });
-
-    // Draw Cobb angle if measured
-    const cobbVal = stateRef.current.cobb;
-    if (cobbVal !== null && points.length === 4) {
-      const cx = img2cvs((points[0].x + points[1].x + points[2].x + points[3].x) / 4,
-                         (points[0].y + points[1].y + points[2].y + points[3].y) / 4);
-      ctx.save();
-      ctx.font = 'bold 28px ui-monospace,monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.shadowColor = 'rgba(0,0,0,1)'; ctx.shadowBlur = 8;
-      const label = `${cobbVal}°`;
-      const tm = ctx.measureText(label); const pad = 14;
-      ctx.fillStyle = 'rgba(2,6,10,0.92)';
-      ctx.strokeStyle = '#00c853'; ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(cx.x - tm.width/2 - pad, cx.y - 22, tm.width + pad*2, 44, 8);
-      else ctx.rect(cx.x - tm.width/2 - pad, cx.y - 22, tm.width + pad*2, 44);
-      ctx.fill(); ctx.stroke();
-      ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,0.9)';
-      ctx.strokeText(label, cx.x, cx.y);
-      ctx.fillStyle = '#00c853'; ctx.fillText(label, cx.x, cx.y);
-      ctx.restore();
-    }
-
-    // Instructions overlay (when < 4 points)
-    if (points.length < 4) {
-      const instrLines = lang === 'tr' ? [
-        ['Sol tık', points.length === 0 ? '→ Üst endplate SOL noktası (P1)' : points.length === 1 ? '→ Üst endplate SAĞ noktası (P2)' : points.length === 2 ? '→ Alt endplate SOL noktası (P3)' : '→ Alt endplate SAĞ noktası (P4)'],
-        ['Scroll', '→ Yakınlaştır / Uzaklaştır'],
-        ['Sağ-sürükle', '→ Kaydır'],
-      ] : [
-        ['Left-click', points.length === 0 ? '→ Upper endplate LEFT point (P1)' : points.length === 1 ? '→ Upper endplate RIGHT point (P2)' : points.length === 2 ? '→ Lower endplate LEFT point (P3)' : '→ Lower endplate RIGHT point (P4)'],
-        ['Scroll', '→ Zoom in / out'],
-        ['Right-drag', '→ Pan image'],
-      ];
-      ctx.save();
-      ctx.fillStyle = 'rgba(2,6,10,0.85)';
-      ctx.fillRect(8, cssH - 80, 280, 72);
-      instrLines.forEach(([key, val], j) => {
-        ctx.font = `bold 11px ui-monospace,monospace`; ctx.textAlign = 'left';
-        ctx.fillStyle = '#00c853'; ctx.fillText(key, 16, cssH - 60 + j * 22);
-        ctx.font = '11px ui-monospace,monospace';
-        ctx.fillStyle = '#b0bec5'; ctx.fillText(val, 80, cssH - 60 + j * 22);
-      });
-      ctx.restore();
-    }
-
-    // Zoom indicator
-    ctx.save();
-    ctx.font = '11px ui-monospace,monospace'; ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    ctx.fillText(`${Math.round(zoom * 100)}%`, cssW - 8, cssH - 6);
-    ctx.restore();
-
-    // Restore DPR scale transform
-    ctx.restore();
-  }, [img2cvs, lang, naturalW, naturalH]);
-
-  // Redraw on image load
-  useEffect(() => { if (imgLoaded) draw(); }, [imgLoaded, draw]);
-
-  // ── Mouse events ──────────────────────────────────────────────
-
-  // Returns position in CSS (logical) pixels — DPR scaling is handled by ctx.scale() in draw()
-  const getCanvasPos = (e: React.MouseEvent | React.WheelEvent): Point => {
-    const cvs = canvasRef.current!;
-    const rect = cvs.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-  };
-
-  const handleClick = (e: React.MouseEvent) => {
-    if (e.button !== 0) return; // left click only
-    e.preventDefault();
-    const st = stateRef.current;
-    if (st.points.length >= 4) return;
-    const cp = getCanvasPos(e);
-    const ip = cvs2img(cp.x, cp.y);
-    // Clamp to image bounds
-    ip.x = Math.max(0, Math.min(naturalW, ip.x));
-    ip.y = Math.max(0, Math.min(naturalH, ip.y));
-    st.points = [...st.points, ip];
-    setPtCount(st.points.length);
-
-    if (st.points.length === 4) {
-      const [p1, p2, p3, p4] = st.points;
-      const angle = calculateCobbAngle(p1, p2, p3, p4);
-      st.cobb = angle;
-      setCobb(angle);
-      onCobbMeasured?.(angle, st.points);
-    }
-    draw();
-  };
-
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const st   = stateRef.current;
-    const cp   = getCanvasPos(e);   // CSS px
-    const cvs  = canvasRef.current!;
-    const dpr  = window.devicePixelRatio || 1;
-    const cssW = cvs.width / dpr, cssH = cvs.height / dpr;
-    const imgW = naturalW * st.zoom, imgH = naturalH * st.zoom;
-    const originX = (cssW - imgW) / 2 + st.panX;
-    const originY = (cssH - imgH) / 2 + st.panY;
-    const mouseImgX = (cp.x - originX) / st.zoom;
-    const mouseImgY = (cp.y - originY) / st.zoom;
-
-    const delta   = e.deltaY > 0 ? 0.85 : 1.18;
-    const newZoom = Math.max(0.5, Math.min(10, st.zoom * delta));
-    // Adjust pan so zoom pivots on mouse position
-    st.panX = cp.x - (cssW - naturalW * newZoom) / 2 - mouseImgX * newZoom;
-    st.panY = cp.y - (cssH - naturalH * newZoom) / 2 - mouseImgY * newZoom;
-    st.zoom = newZoom;
-    draw();
-  };
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 2) return; // right click = pan
-    e.preventDefault();
-    stateRef.current.isPanning = true;
-    const cp = getCanvasPos(e);
-    stateRef.current.lastX = cp.x;
-    stateRef.current.lastY = cp.y;
-  };
-  const handleMouseMove = (e: React.MouseEvent) => {
-    const st = stateRef.current;
-    if (!st.isPanning) return;
-    const cp = getCanvasPos(e);
-    st.panX += cp.x - st.lastX;
-    st.panY += cp.y - st.lastY;
-    st.lastX = cp.x; st.lastY = cp.y;
-    draw();
-  };
-  const handleMouseUp     = () => { stateRef.current.isPanning = false; };
-  const handleContextMenu = (e: React.MouseEvent) => e.preventDefault();
-
-  // ── HATA 2 FIX: Mobile touch support ──────────────────────────
-  // touch-action:'none' on canvas (below) stops page scroll.
-  // Single touch → place point (like left-click).
-  // Two-finger pinch → zoom around midpoint.
-  // One-finger drag (after 4 pts placed) → pan.
-
-  const getTouchCanvasPos = (touch: React.Touch): Point => {
-    const cvs = canvasRef.current!;
-    const rect = cvs.getBoundingClientRect();
-    return { x: touch.clientX - rect.left, y: touch.clientY - rect.top };
-  };
-
-  // Ref to track the last distance between two fingers (for pinch)
-  const lastPinchDist = useRef<number | null>(null);
-
-  const handleTouchStart = (e: React.TouchEvent) => {
-    e.preventDefault();
-    if (e.touches.length === 1) {
-      // Single touch — start potential pan if 4 points already placed
-      const st = stateRef.current;
-      st.isPanning = true;
-      const cp = getTouchCanvasPos(e.touches[0]);
-      st.lastX = cp.x; st.lastY = cp.y;
-      lastPinchDist.current = null;
-    } else if (e.touches.length === 2) {
-      // Two fingers — prepare for pinch
-      stateRef.current.isPanning = false;
-      lastPinchDist.current = Math.hypot(
-        e.touches[0].clientX - e.touches[1].clientX,
-        e.touches[0].clientY - e.touches[1].clientY
-      );
-    }
-  };
-
-  const handleTouchMove = (e: React.TouchEvent) => {
-    e.preventDefault();
-    const st = stateRef.current;
-    const cvs = canvasRef.current!;
-
-    if (e.touches.length === 2 && lastPinchDist.current !== null) {
-      // ── Pinch-to-zoom ──────────────────────────────────────
-      const newDist = Math.hypot(
-        e.touches[0].clientX - e.touches[1].clientX,
-        e.touches[0].clientY - e.touches[1].clientY
-      );
-      const scale = newDist / lastPinchDist.current;
-      lastPinchDist.current = newDist;
-
-      // Midpoint of the two fingers in CSS (logical) px
-      const rect = cvs.getBoundingClientRect();
-      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
-      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
-
-      const dpr  = window.devicePixelRatio || 1;
-      const cssW = cvs.width / dpr, cssH = cvs.height / dpr;
-      const imgW = naturalW * st.zoom, imgH = naturalH * st.zoom;
-      const originX = (cssW - imgW) / 2 + st.panX;
-      const originY = (cssH - imgH) / 2 + st.panY;
-      const imgPtX = (midX - originX) / st.zoom;
-      const imgPtY = (midY - originY) / st.zoom;
-
-      const newZoom = Math.max(0.5, Math.min(10, st.zoom * scale));
-      st.panX = midX - (cssW - naturalW * newZoom) / 2 - imgPtX * newZoom;
-      st.panY = midY - (cssH - naturalH * newZoom) / 2 - imgPtY * newZoom;
-      st.zoom = newZoom;
-      draw();
-
-    } else if (e.touches.length === 1 && st.isPanning) {
-      // ── Single-finger pan ──────────────────────────────────
-      const cp = getTouchCanvasPos(e.touches[0]);
-      st.panX += cp.x - st.lastX;
-      st.panY += cp.y - st.lastY;
-      st.lastX = cp.x; st.lastY = cp.y;
-      draw();
-    }
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    e.preventDefault();
-    const st = stateRef.current;
-
-    if (e.changedTouches.length === 1 && e.touches.length === 0) {
-      // Tap lifted — place a point ONLY if finger didn't move much (≤ 10px)
-      const touch = e.changedTouches[0];
-      const cp    = getTouchCanvasPos(touch);
-      const moved = Math.hypot(cp.x - st.lastX, cp.y - st.lastY);
-      if (moved < 10 && st.points.length < 4 && lastPinchDist.current === null) {
-        const ip = cvs2img(cp.x, cp.y);
-        ip.x = Math.max(0, Math.min(naturalW, ip.x));
-        ip.y = Math.max(0, Math.min(naturalH, ip.y));
-        st.points = [...st.points, ip];
-        setPtCount(st.points.length);
-        if (st.points.length === 4) {
-          const [p1, p2, p3, p4] = st.points;
-          const angle = calculateCobbAngle(p1, p2, p3, p4);
-          st.cobb = angle; setCobb(angle);
-          onCobbMeasured?.(angle, st.points);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  },[fit]);
+  useEffect(() => {
+    const canvas=canvasRef.current, image=imageRef.current;
+    if(!canvas||!image||!loaded)return;
+    const ctx=canvas.getContext('2d');if(!ctx)return;
+    const {width,height}=sizeRef.current;
+    ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+    ctx.clearRect(0,0,width,height);
+    ctx.filter=`brightness(${100+brightness}%) contrast(${contrast}%)${inverted?' invert(1)':''}`;
+    ctx.drawImage(image,(width-naturalW*view.zoom)/2+view.x,(height-naturalH*view.zoom)/2+view.y,naturalW*view.zoom,naturalH*view.zoom);
+    ctx.filter='none';
+    const renderLayer=(transform:(point:Point)=>Point)=>{
+      if(hidden)return;
+      if(layer==='all'){
+        ctx.save();
+        ctx.strokeStyle='#ffc857';ctx.fillStyle='#ffc857';ctx.lineWidth=2;ctx.font='bold 13px system-ui';
+        ctx.setLineDash([6,4]);
+        for(const m of completeManualMeasurements(workspace)){
+          if(m.id===workspace.activeId)continue;
+          const marks=m.points.map(transform);
+          for(const i of [0,2]){
+            ctx.beginPath();ctx.moveTo(marks[i].x,marks[i].y);ctx.lineTo(marks[i+1].x,marks[i+1].y);ctx.stroke();
+          }
+          ctx.fillText(m.label+' · '+m.angle+'°',marks[0].x,marks[0].y-6,width*.6);
         }
-        draw();
+        ctx.restore();
+      }
+      drawMarks(ctx,points,transform,selected);
+    };
+    renderLayer(toScreen);
+    const focal=cursor??points[selected];
+    if(magnifier&&focal){
+      const side=Math.min(150,width*.4,height*.6);
+      const left=toScreen(focal).x>width/2?8:width-side-8,top=8;
+      const zoom=view.zoom*2;
+      ctx.save();ctx.beginPath();ctx.rect(left,top,side,side);ctx.clip();ctx.fillStyle='#000';ctx.fillRect(left,top,side,side);
+      ctx.filter=`brightness(${100+brightness}%) contrast(${contrast}%)${inverted?' invert(1)':''}`;
+      ctx.drawImage(image,left+side/2-focal.x*zoom,top+side/2-focal.y*zoom,naturalW*zoom,naturalH*zoom);ctx.filter='none';
+      renderLayer(p=>({x:left+side/2+(p.x-focal.x)*zoom,y:top+side/2+(p.y-focal.y)*zoom}));
+      ctx.strokeStyle='#fff';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left+side/2-8,top+side/2);ctx.lineTo(left+side/2+8,top+side/2);ctx.moveTo(left+side/2,top+side/2-8);ctx.lineTo(left+side/2,top+side/2+8);ctx.stroke();ctx.restore();
+      ctx.strokeStyle='#51e9a1';ctx.strokeRect(left,top,side,side);ctx.fillStyle='#51e9a1';ctx.font='12px system-ui';ctx.fillText('2×',left+6,top+16);
+    }
+  },[points,selected,view,loaded,naturalW,naturalH,brightness,contrast,inverted,magnifier,cursor,layer,workspace]);
+  useEffect(() => {
+    if(!expanded)return;
+    const previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    rootRef.current?.focus();
+    const background:{element:HTMLElement;inert:boolean}[]=[];
+    let branch:HTMLElement|null=rootRef.current;
+    while(branch?.parentElement){
+      for(const sibling of branch.parentElement.children){
+        if(sibling!==branch&&sibling instanceof HTMLElement){background.push({element:sibling,inert:sibling.inert});sibling.inert=true;}
+      }
+      branch=branch.parentElement;if(branch===document.body)break;
+    }
+    const previous=document.body.style.overflow; document.body.style.overflow='hidden';
+    const trap=(event:KeyboardEvent)=>{
+      if(event.defaultPrevented)return;
+      if(event.key==='Escape'){event.preventDefault();setExpanded(false);return;}
+      if(event.key!=='Tab')return;
+      const root=rootRef.current;if(!root)return;
+      const focusable=[...root.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),summary,[tabindex="0"]')]
+        .filter(el=>el.getClientRects().length>0&&(el.tagName==='SUMMARY'||!el.closest('details:not([open])')));
+      const first=focusable[0],last=focusable[focusable.length-1];
+      if(!first){event.preventDefault();root.focus();return;}
+      const index=focusable.indexOf(document.activeElement as HTMLElement);
+      event.preventDefault();
+      if(index<0){(event.shiftKey?last:first).focus();return;}
+      focusable[(index+(event.shiftKey?-1:1)+focusable.length)%focusable.length].focus();
+    };
+    document.addEventListener('keydown',trap);
+    return () => {document.body.style.overflow=previous;document.removeEventListener('keydown',trap);background.forEach(({element,inert})=>{element.inert=inert;});if(previousFocus?.isConnected)previousFocus.focus();};
+  },[expanded]);
+
+  const reset=() => {dispatch({type:'commit',points:[]});setSelected(-1);};
+  const handleKey=(e:React.KeyboardEvent<HTMLDivElement>) => {
+    if(e.key==='Escape'&&expanded){e.preventDefault();setExpanded(false);return;}
+    if(e.target instanceof HTMLElement&&e.target.closest('input,textarea,select'))return;
+    if(hidden)return;
+    if(e.key==='Escape'){e.preventDefault();setSelected(-1);return;}
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z') {e.preventDefault();dispatch({type:e.shiftKey?'redo':'undo'});return;}
+    if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key.toLowerCase()==='r'){reset();return;}
+    if(selected<0||!points[selected])return;
+    const delta:Record<string,Point>={ArrowLeft:{x:-1,y:0},ArrowRight:{x:1,y:0},ArrowUp:{x:0,y:-1},ArrowDown:{x:0,y:1}};
+    const d=delta[e.key];if(!d)return;
+    e.preventDefault();const step=e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+    setCursor(null);
+    dispatch({type:'commit',points:points.map((p,i)=>i===selected?clamp({x:p.x+d.x*step,y:p.y+d.y*step}):p)});
+  };
+  const handleDown=(e:React.PointerEvent<HTMLCanvasElement>) => {
+    if(!loaded)return;
+    e.preventDefault();e.currentTarget.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);
+    const p=localPoint(e);pointersRef.current.set(e.pointerId,p);
+    setCursor(clamp(toImage(p)));
+    if(pointersRef.current.size===2){
+      const [a,b]=[...pointersRef.current.values()];
+      pinchRef.current={distance:Math.hypot(a.x-b.x,a.y-b.y),mid:{x:(a.x+b.x)/2,y:(a.y+b.y)/2}};
+      pinchedRef.current=true;gestureRef.current=null;setDraft(null);draftRef.current=null;return;
+    }
+    if(pinchedRef.current)return;
+    let index=-1,nearest=16;
+    points.forEach((point,i)=>{
+      const s=toScreen(point),distance=Math.hypot(s.x-p.x,s.y-p.y);
+      if(distance<nearest){nearest=distance;index=i;}
+    });
+    if(index>=0&&!hidden&&!panMode)setSelected(index);
+    gestureRef.current={kind:e.button===2||panMode||hidden?'pan':index>=0?'drag':'add',start:p,last:p,index,moved:false,origin:toImage(p)};
+  };
+  const handleMove=(e:React.PointerEvent<HTMLCanvasElement>) => {
+    if(magnifier)setCursor(clamp(toImage(localPoint(e))));
+    if(!pointersRef.current.has(e.pointerId))return;
+    const p=localPoint(e);pointersRef.current.set(e.pointerId,p);
+    if(pointersRef.current.size===2&&pinchRef.current){
+      const [a,b]=[...pointersRef.current.values()],distance=Math.hypot(a.x-b.x,a.y-b.y),mid={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+      if(pinchRef.current.distance>0)zoomAt(distance/pinchRef.current.distance,pinchRef.current.mid);
+      const v=viewRef.current;setView({...v,x:v.x+mid.x-pinchRef.current.mid.x,y:v.y+mid.y-pinchRef.current.mid.y});
+      pinchRef.current={distance,mid};return;
+    }
+    const gesture=gestureRef.current;if(!gesture||pinchedRef.current)return;
+    gesture.moved ||= Math.hypot(p.x-gesture.start.x,p.y-gesture.start.y)>5;
+    if(gesture.kind==='pan'){
+      const v=viewRef.current;setView({...v,x:v.x+p.x-gesture.last.x,y:v.y+p.y-gesture.last.y});
+    }else if(gesture.kind==='drag'){
+      const target=toImage(p);
+      draftRef.current=history.present.map((point,i)=>i===gesture.index?clamp({
+        x:point.x+(target.x-gesture.origin.x),y:point.y+(target.y-gesture.origin.y),
+      }):point);
+      setCursor(draftRef.current[gesture.index]);
+      setDraft(draftRef.current);
+    }
+    gesture.last=p;
+  };
+  const finish=(e:React.PointerEvent<HTMLCanvasElement>,cancelled=false) => {
+    const gesture=gestureRef.current;
+    pointersRef.current.delete(e.pointerId);
+    if(!cancelled&&!pinchedRef.current&&gesture){
+      if(gesture.kind==='drag'&&draftRef.current)dispatch({type:'commit',points:draftRef.current});
+      if(gesture.kind==='add'&&!gesture.moved&&history.present.length<4){
+        const p=toImage(localPoint(e));
+        if(p.x>=0&&p.x<=naturalW&&p.y>=0&&p.y<=naturalH){dispatch({type:'commit',points:[...history.present,p]});setSelected(history.present.length);}
       }
     }
-    if (e.touches.length < 2) lastPinchDist.current = null;
-    if (e.touches.length === 0) st.isPanning = false;
+    gestureRef.current=null;setDraft(null);draftRef.current=null;
+    if(!pointersRef.current.size){pinchedRef.current=false;pinchRef.current=null;}
+  };
+  const exportPng=() => {
+    if(!imageRef.current)return;
+    try{
+      const snapshot=createManualSnapshot(imageRef.current,naturalW,naturalH,workspace,brightness,contrast,inverted);
+      const link=document.createElement('a');link.download='cobbai-manual.png';link.href=snapshot;link.click();setError('');
+    }catch{setError(text.exportError);}
   };
 
-  const handleTouchCancel = () => {
-    const st = stateRef.current;
-    st.isPanning = false;
-    lastPinchDist.current = null;
-  };
-
-  // Fix 2 (Memory Leak): keydown handler via stable ref.
-  // Previously: useCallback([draw]) → draw changes → handleKeyDown changes →
-  // useEffect([handleKeyDown]) re-fires → remove+add each render → n listeners.
-  // Fix: register ONE stable wrapper on mount; it calls the latest logic via ref.
-  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
-  useEffect(() => {
-    keyHandlerRef.current = (e: KeyboardEvent) => {
-      if (e.key === 'r' || e.key === 'R') {
-        stateRef.current.points = []; stateRef.current.cobb = null;
-        setPtCount(0); setCobb(null); draw();
-      }
-    };
-  }); // Run every render to keep ref current — no dep array needed
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => keyHandlerRef.current(e);
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, []); // Register ONCE — cleanup on unmount only
-
-  // Size canvas to parent — backing store uses physical pixels for crisp rendering on Retina
-  useEffect(() => {
-    const cvs = canvasRef.current; if (!cvs) return;
-    const fit = () => {
-      const parent = cvs.parentElement; if (!parent) return;
-      const dpr  = window.devicePixelRatio || 1;
-      const cssW = parent.clientWidth;
-      const cssH = parent.clientHeight;
-      // Physical backing store
-      cvs.width  = Math.round(cssW * dpr);
-      cvs.height = Math.round(cssH * dpr);
-      // CSS display size stays at logical pixels
-      cvs.style.width  = cssW + 'px';
-      cvs.style.height = cssH + 'px';
-      draw();
-    };
-    fit();
-    const obs = new ResizeObserver(fit);
-    obs.observe(cvs.parentElement || cvs);
-    return () => obs.disconnect();
-  }, [draw]);
-
-  const resetPoints = () => {
-    stateRef.current.points = []; stateRef.current.cobb = null;
-    setPtCount(0); setCobb(null); draw();
-  };
-  const resetZoom = () => {
-    stateRef.current.zoom = 1; stateRef.current.panX = 0; stateRef.current.panY = 0; draw();
-  };
-
-  const phaseLabel = lang === 'tr'
-    ? ['Üst endplate SOL noktası', 'Üst endplate SAĞ noktası', 'Alt endplate SOL noktası', 'Alt endplate SAĞ noktası']
-    : lang === 'ar'
-    ? ['الصفيحة العلوية — اليسار', 'الصفيحة العلوية — اليمين', 'الصفيحة السفلية — اليسار', 'الصفيحة السفلية — اليمين']
-    : ['Upper endplate LEFT', 'Upper endplate RIGHT', 'Lower endplate LEFT', 'Lower endplate RIGHT'];
-
-  return (
-    <div style={{ display:'flex', flexDirection:'column', gap:0, height:'100%' }}>
-
-      {/* Toolbar */}
-      <div style={{ display:'flex', alignItems:'center', gap:8, padding:'8px 12px', background:'#0a1419', borderBottom:'1px solid rgba(255,255,255,.1)', flexShrink:0, flexWrap:'wrap' }}>
-        <span style={{ fontSize:11, letterSpacing:'1px', color:'#00c853', fontWeight:800 }}>
-          ✏️ {lang==='tr'?'MANUEL COBB':lang==='ar'?'كوب يدوي':'MANUAL COBB'} — {lang==='tr'?'SIFIR API':lang==='ar'?'بدون API':'ZERO API'}
-        </span>
-        <div style={{ flex:1 }}/>
-
-        {/* Phase indicator */}
-        {ptCount < 4 && (
-          <span style={{ fontSize:12, color:'#7a8fa0', padding:'3px 10px', border:'1px solid rgba(255,255,255,.1)', borderRadius:20 }}>
-            {ptCount + 1}/4 · {phaseLabel[ptCount]}
-          </span>
-        )}
-
-        {/* Cobb result */}
-        {cobb !== null && (
-          <span style={{ fontSize:18, fontWeight:800, color:'#00c853', padding:'2px 14px', background:'rgba(0,200,83,.12)', border:'1px solid rgba(0,200,83,.35)', borderRadius:20 }}>
-            Cobb: {cobb}°
-          </span>
-        )}
-
-        <button onClick={resetPoints} style={tbtn}>{lang==='tr'?'↺ Sıfırla':lang==='ar'?'↺ إعادة':'↺ Reset'} (R)</button>
-        <button onClick={resetZoom}   style={tbtn}>⊡ 100%</button>
-        {onClose && <button onClick={onClose} style={{ ...tbtn, color:'#e05555', borderColor:'rgba(224,85,85,.35)' }}>✕</button>}
-      </div>
-
-      {/* Point status */}
-      <div style={{ display:'flex', gap:6, padding:'6px 12px', background:'rgba(0,0,0,.3)', flexShrink:0 }}>
-        {[0,1,2,3].map(i => (
-          <div key={i} style={{ display:'flex', alignItems:'center', gap:5, padding:'3px 8px', borderRadius:20, background: ptCount > i ? (i<2?'rgba(0,229,255,.12)':'rgba(255,79,216,.12)') : 'rgba(255,255,255,.04)', border:`1px solid ${ptCount > i ? (i<2 ? '#00e5ff' : '#ff4fd8') : 'rgba(255,255,255,.1)'}`, fontSize:11, color: ptCount > i ? (i<2?'#00e5ff':'#ff4fd8') : '#4a5a6a' }}>
-            <span style={{ fontWeight:800 }}>{i+1}</span>
-            <span>{phaseLabel[i]}</span>
-            {ptCount > i && <span>✓</span>}
-          </div>
-        ))}
-      </div>
-
-      {/* Canvas */}
-      <div style={{ flex:1, position:'relative', background:'#000', overflow:'hidden', cursor: stateRef.current.isPanning ? 'grabbing' : ptCount < 4 ? 'crosshair' : 'default' }}>
-        <canvas
-          ref={canvasRef}
-          style={{
-            display: 'block', width: '100%', height: '100%',
-            touchAction: 'none', // HATA 2 FIX: prevents page scroll on touch
-          }}
-          onClick={handleClick}
-          onWheel={handleWheel}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-          onContextMenu={handleContextMenu}
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          onTouchCancel={handleTouchCancel}
-        />
-        {!imgLoaded && (
-          <div style={{ position:'absolute', inset:0, display:'flex', alignItems:'center', justifyContent:'center', color:'#7a8fa0', fontSize:14 }}>
-            {lang==='ar'?'جارٍ تحميل الصورة...':lang==='en'?'Loading image...':'Görüntü yükleniyor...'}
-          </div>
-        )}
-      </div>
+  return <div ref={rootRef} tabIndex={-1} role={expanded?'dialog':undefined} aria-modal={expanded?true:undefined}
+    aria-label={expanded?'Manual Cobb':undefined} className={`manual-workbench${expanded?' is-expanded':''}`} onKeyDown={handleKey}>
+    <div className="manual-toolbar" role="toolbar" aria-label={lang==='tr'?'Manuel ölçüm araçları':'Manual measurement tools'}>
+      <strong>Cobb <span aria-live="polite">{angle===null?'—':`${angle}°`}</span></strong>
+      <button onClick={()=>dispatch({type:'undo'})} disabled={hidden||!history.past.length}>{text.undo}</button>
+      <button onClick={()=>dispatch({type:'redo'})} disabled={hidden||!history.future.length}>{text.redo}</button>
+      <button onClick={reset} disabled={hidden||!points.length}>{text.reset}</button>
+      <button onClick={fit}>{text.fit}</button>
+      <button aria-label={text.zoomOut} onClick={()=>zoomAt(0.8,{x:sizeRef.current.width/2,y:sizeRef.current.height/2})}>−</button>
+      <button aria-label={text.zoomIn} onClick={()=>zoomAt(1.25,{x:sizeRef.current.width/2,y:sizeRef.current.height/2})}>+</button>
+      <button aria-pressed={panMode||hidden} onClick={()=>{if(hidden){setLayer('active');setPanMode(false);}else setPanMode(!panMode);}}>{panMode||hidden?text.draw:text.pan}</button>
+      <button onClick={exportPng} disabled={!completeManualMeasurements(workspace).length}>{text.export}</button>
+      {onReport&&<button onClick={()=>{if(!imageRef.current)return;try{const snapshot=createManualSnapshot(imageRef.current,naturalW,naturalH,workspace,brightness,contrast,inverted);setExpanded(false);onReport(snapshot);}catch{setError(text.exportError);}}} disabled={!completeManualMeasurements(workspace).length}>{extra.report}</button>}
+      <button aria-pressed={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?text.collapse:text.expand}</button>
+      {onClose&&<button onClick={onClose} aria-label={text.close}>✕</button>}
     </div>
-  );
-};
+    {header}
+    <div className="manual-view-options">
+      <select aria-label={layerText[0]} value={layer} onChange={e=>setLayer(e.target.value)}>
+        <option value="active">{layerText[1]}</option>
+        <option value="all">{layerText[2]}</option>
+        <option value="hidden">{layerText[3]}</option>
+      </select>
+      <button aria-pressed={magnifier} onClick={()=>setMagnifier(!magnifier)}>{extra.magnifier} 2×</button>
+      {!hidden&&<button disabled={!points[selected]} onClick={()=>focusPoint(points[selected])}>
+        {lang==='tr'?'Noktaya odaklan':lang==='ar'?'ركّز على النقطة':'Focus point'}
+      </button>}
+      {onInvert&&<button aria-pressed={inverted} onClick={onInvert}>{extra.invert}</button>}
+      {!hidden&&angle!==null&&<button aria-expanded={adjustLines} onClick={()=>setAdjustLines(v=>!v)}>{text.adjust}</button>}
+    </div>
+    {adjustLines&&!hidden&&angle!==null&&<div className="manual-rotation">
+      {[0,2].map(i=>{
+        const label=i===0?text.upper:text.lower;
+        return <div key={i} role="group" aria-label={label}>
+          <span>{label} <bdi dir="ltr">{lineTilt(points[i],points[i+1]).toFixed(1)}°</bdi></span>
+          <div dir="ltr">{[-1,-.1,.1,1].map(step=>{
+            const line=rotateLine(points[i],points[i+1],step,naturalW,naturalH);
+            const updated=points.slice();
+            if(line)updated.splice(i,2,...line);
+            const value=(step>0?'+':'')+step+'°';
+            return <button key={step} disabled={!line||!!draft||manualCobb(updated)===null}
+              aria-label={label+' '+value} onClick={()=>{
+                setSelected(i);setCursor(null);dispatch({type:'commit',points:updated});
+              }}>{value}</button>;
+          })}</div>
+        </div>;
+      })}
+      <p>{text.rotation}</p>
+    </div>}
+    <p className="manual-help">{hidden?layerText[4]:text.hint}</p>
+    <div className="manual-point-tabs" style={hidden?{display:'none'}:undefined}>
+      {text.points.map((label,i)=><button key={label} disabled={!points[i]} aria-pressed={selected===i} onClick={()=>{
+        setSelected(i);setCursor(null);
+        if(!autoFit.current&&viewRef.current.zoom>=4)focusPoint(points[i]);
+      }}>{i+1}. {label}{points[i]?' ✓':''}</button>)}
+    </div>
+    <div className="manual-canvas-wrap">
+      <canvas ref={canvasRef} tabIndex={0} aria-label={lang==='tr'?'Manuel Cobb ölçüm alanı':'Manual Cobb measurement canvas'}
+        style={{cursor:panMode||hidden?'grab':'crosshair'}} onPointerDown={handleDown} onPointerMove={handleMove}
+        onPointerUp={e=>finish(e)} onPointerCancel={e=>finish(e,true)} onContextMenu={e=>e.preventDefault()} />
+      {!loaded&&<span className="manual-loading">{text.loading}</span>}
+    </div>
+    {points.length===4&&angle===null&&<p className="manual-help" role="alert">{points[0].y+points[1].y>=points[2].y+points[3].y?
+      (lang==='tr'?'İlk iki noktayı üst, son ikisini alt son plağa yerleştirin.':lang==='ar'?'ضع النقطتين الأوليين أعلى النقطتين الأخيرتين.':'Place the upper line above the lower line.'):text.invalid}</p>}
+    {sensitivity!==null&&!hidden&&<p className="manual-help" style={{color:'#ffcf78'}}>
+      {lang==='tr'?'Bir uç 1 piksel kayarsa açı en fazla yaklaşık':lang==='ar'?'تغير الزاوية التقريبي عند تحريك نقطة بمقدار بكسل واحد':'Moving one endpoint by 1 pixel can change the angle by up to about'} {sensitivity}°
+      {lang==='tr'?' değişebilir. Bu değer klinik hata payını göstermez.':lang==='ar'?' · ليس هامش خطأ سريرياً.':'. This is not a clinical error estimate.'}
+    </p>}
+    {error&&<p role="alert">{error}</p>}
+    <details hidden={hidden} className="manual-coordinates"><summary>{text.coordinates}</summary>
+      {points.map((point,i)=><div key={i}><span>{text.points[i]}</span>{(['x','y'] as const).map(axis=><label key={axis}>{axis.toUpperCase()} %
+        <input key={`${i}-${axis}-${point[axis]}`} aria-label={`${text.points[i]} ${axis.toUpperCase()} %`} type="number" min={0} max={100} step={0.1}
+          defaultValue={Number((point[axis]/(axis==='x'?naturalW:naturalH)*100).toFixed(4))}
+          onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();e.currentTarget.blur();}}}
+          onBlur={e=>{const v=Number(e.target.value);
+            const original=Number((point[axis]/(axis==='x'?naturalW:naturalH)*100).toFixed(4));
+            if(e.target.value===''||!Number.isFinite(v)||v<0||v>100||v===original){e.target.value=String(original);return;}
+            dispatch({type:'commit',points:points.map((p,j)=>i===j?clamp({...p,[axis]:v/100*(axis==='x'?naturalW:naturalH)}):p)});}} /></label>)}</div>)}
+    </details>
+  </div>;
+}
 
-const tbtn: React.CSSProperties = {
-  padding:'5px 12px', background:'transparent', border:'1px solid rgba(255,255,255,.15)',
-  borderRadius:7, color:'#7a8fa0', fontSize:12, cursor:'pointer', fontFamily:'inherit', fontWeight:700,
-};
-
-export default AdvancedManualTool;
+export default function AdvancedManualTool(props:Props){
+  const text=getProjectCopy(props.lang??'tr');
+  const [expanded,setExpanded]=useState(false);
+  const [magnifier,setMagnifier]=useState(false);
+  const [layer,setLayer]=useState('active');
+  const [fallback,setFallback]=useState(emptyManualWorkspace);
+  const workspace=props.workspace??fallback;
+  const active=workspace.measurements.find(m=>m.id===workspace.activeId)!;
+  const update=(next:ManualWorkspace)=>{if(props.onWorkspaceChange)props.onWorkspaceChange(next);else setFallback(next);};
+  const header=<div className="manual-measurements">
+    <label>{text.active}<select aria-label={text.active} value={workspace.activeId} onChange={e=>update({...workspace,activeId:e.target.value})}>
+      {workspace.measurements.map(measurement=><option key={measurement.id} value={measurement.id}>{measurement.label}{manualCobb(measurement.points)===null?'':` · ${manualCobb(measurement.points)}°`}</option>)}
+    </select></label>
+    <label>{text.label}<input key={`${active.id}-${active.label}`} defaultValue={active.label} maxLength={80} onBlur={e=>{
+      const label=e.target.value.trim();
+      if(!label||workspace.measurements.some(m=>m.id!==active.id&&m.label===label)){e.target.value=active.label;return;}
+      if(label!==active.label)update({...workspace,measurements:workspace.measurements.map(m=>m.id===active.id?{...m,label}:m)});
+    }} /></label>
+    <button disabled={layer==='hidden'||workspace.measurements.length>=MAX_MANUAL_MEASUREMENTS} title={text.limit} onClick={()=>{
+      let n=1;while(workspace.measurements.some(m=>m.label===`Cobb ${n}`))n++;
+      const measurement={id:crypto.randomUUID(),label:`Cobb ${n}`,points:[]};
+      update({activeId:measurement.id,measurements:[...workspace.measurements,measurement]});
+    }}>{text.add}</button>
+    <button disabled={layer==='hidden'||workspace.measurements.length===1} onClick={()=>{
+      if(active.points.length&&!window.confirm(text.removeConfirm))return;
+      const measurements=workspace.measurements.filter(m=>m.id!==active.id);update({activeId:measurements[0].id,measurements});
+    }}>{text.remove}</button>
+  </div>;
+  return <SingleCobbTool {...props} key={active.id} expanded={expanded} setExpanded={setExpanded} header={header} workspace={workspace} initialPoints={active.points}
+    layer={layer} setLayer={setLayer} magnifier={magnifier} setMagnifier={setMagnifier}
+    onCobbMeasured={(angle,points)=>{
+      if(JSON.stringify(active.points)!==JSON.stringify(points))update({...workspace,measurements:workspace.measurements.map(m=>m.id===active.id?{...m,points}:m)});
+      props.onCobbMeasured?.(angle,points);
+    }} />;
+}

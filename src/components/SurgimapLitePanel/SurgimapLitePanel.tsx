@@ -1,6 +1,5 @@
 import React from 'react';
 import type { ProcessedSpineResult } from '@/lib/cobbCalculation';
-import { lineInclinationDeg } from '@/lib/lineGeometry';
 import type { Lang } from '@/lib/i18n';
 
 interface Props {
@@ -59,12 +58,12 @@ export const SurgimapLitePanel: React.FC<Props> = ({ processed, onEditCurve, lan
         <div>{t('hdrCurve', lang)}</div><div>{t('hdrCobb', lang)}</div><div>{t('hdrSlope', lang)}</div><div>{t('hdrAction', lang)}</div>
       </div>
       {processed.processedCurves.map((c, i) => {
-        const u = lineInclinationDeg(c.upper_line);
-        const l = lineInclinationDeg(c.lower_line);
+        const u = c.upper_slope_deg??NaN;
+        const l = c.lower_slope_deg??NaN;
         return (
           <div key={i} style={{ ...row, marginBottom:6 }}>
             <div style={cell}>#{i+1} · <span style={{ color:'#00e5ff' }}>{c.upper_vertebra_name || '?'}</span> → <span style={{ color:'#ff4fd8' }}>{c.lower_vertebra_name || '?'}</span>{c.apical_vertebra_name ? <span style={{ color:'#ffd166' }}> · Apex {c.apical_vertebra_name}</span> : null}</div>
-            <div style={{ ...cell, color:'#00c853', fontWeight:800 }}>{c.cobb_angle}°</div>
+            <div style={{ ...cell, color:'#00c853', fontWeight:800 }}>{c.validation.geometryCobb}°</div>
             <div style={cell}>{t('upper', lang)} {Number.isFinite(u) ? u.toFixed(1) : '?'}° · {t('lower', lang)} {Number.isFinite(l) ? l.toFixed(1) : '?'}°</div>
             <button onClick={() => onEditCurve(i)} style={{ ...cell, cursor:'pointer', color:'#00c853', fontWeight:800, fontFamily:'inherit' }}>{t('editBtn', lang)}</button>
           </div>

@@ -196,6 +196,30 @@ export interface PreprocessingResult {
   operations: string[];
 }
 
+/** Keep the full field of view for manual work, within the project raster limits.
+ * Canvas strips embedded file metadata. Do not sharpen or stretch landmarks. */
+export function localSpineImage(img:HTMLImageElement):PreprocessingResult {
+  const w=img.naturalWidth,h=img.naturalHeight;
+  const scale=Math.min(1,4096/w,4096/h,Math.sqrt(4_000_000/(w*h)));
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.floor(w*scale));
+  canvas.height=Math.max(1,Math.floor(h*scale));
+  const ctx=canvas.getContext('2d');
+  if(!ctx)throw new Error('Canvas unavailable');
+  ctx.imageSmoothingQuality='high';
+  ctx.fillStyle='#000';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(img,0,0,canvas.width,canvas.height);
+  for(const [mimeType,quality] of [['image/png',1],['image/jpeg',.98],['image/jpeg',.9],['image/jpeg',.8]] as const){
+    const url=canvas.toDataURL(mimeType,quality);
+    const base64=url.split(',')[1];
+    if(base64&&base64.length<=6_000_000){
+      return {base64,mimeType,width:canvas.width,height:canvas.height,operations:[]};
+    }
+  }
+  throw new Error('Image encoding failed');
+}
+
 /**
  * Applies preprocessing to an X-ray image:
  * 1. Resize to MAX_DIMENSION_PX if needed

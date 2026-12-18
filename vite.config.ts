@@ -16,6 +16,7 @@ export default defineConfig({
   },
   // Vite entry: index.html (legacy app saved as index.legacy.html)
   root: '.',
+  worker: { format:'es' },
   build: {
     outDir:       'dist',
     sourcemap:    true,

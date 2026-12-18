@@ -69,13 +69,14 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
       redrawRef.current(linesRef.current, activeRef.current, hoveredRef.current);
     };
     img.src = imageSrc;
-  }, [imageSrc]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [imageSrc]);
 
   const [lines, setLines]   = useState<EditLines>(() => ({
     upper: { ...curve.upper_line },
     lower: { ...curve.lower_line },
   }));
-  const [liveCobb, setLiveCobb]      = useState<number>(curve.cobb_angle);
+  const liveCobb=computeLiveCobb(lines.upper,lines.lower,{naturalWidth:naturalW,naturalHeight:naturalH});
+  const valid=Number.isFinite(liveCobb)&&lines.upper.y1+lines.upper.y2<lines.lower.y1+lines.lower.y2;
   const [activeHandle, setActive]    = useState<HandleKey | null>(null);
   const [hoveredHandle, setHovered]  = useState<HandleKey | null>(null);
 
@@ -172,12 +173,12 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
     let labelX = (u1.x + u2.x + l1.x + l2.x) / 4;
     let labelY = (u1.y + u2.y + l1.y + l2.y) / 4;
 
-    if (inter) {
+    if (inter && inter.x>=0 && inter.x<=cssW && inter.y>=0 && inter.y<=cssH) {
       const a1  = Math.atan2(pU.mid.y - inter.y, pU.mid.x - inter.x);
       const a2  = Math.atan2(pL.mid.y - inter.y, pL.mid.x - inter.x);
       let diff  = a2 - a1;
-      while (diff >  Math.PI) diff -= 2 * Math.PI;
-      while (diff < -Math.PI) diff += 2 * Math.PI;
+      while (diff >  Math.PI/2) diff -= Math.PI;
+      while (diff < -Math.PI/2) diff += Math.PI;
       const arcR = Math.max(cssH * 0.07, 20);
       ctx.save();
       ctx.beginPath(); ctx.moveTo(inter.x, inter.y);
@@ -192,16 +193,18 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
     }
 
     const fs = Math.max(14, Math.round(cssW * 0.038));
-    const cobb = computeLiveCobb(upper, lower);
+    const cobb = computeLiveCobb(upper,lower,{naturalWidth:naturalW,naturalHeight:naturalH});
+    const label=Number.isFinite(cobb)&&upper.y1+upper.y2<lower.y1+lower.y2?`${cobb}°`:'—';
+    ctx.beginPath();
     ctx.save();
     ctx.font = `bold ${fs}px ui-monospace,monospace`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const tm = ctx.measureText(`${cobb}°`), pad = 9;
+    const tm = ctx.measureText(label), pad = 9;
     ctx.fillStyle = 'rgba(0,0,0,0.9)';
     if (ctx.roundRect) ctx.roundRect(labelX-tm.width/2-pad, labelY-fs/2-pad*0.6, tm.width+pad*2, fs+pad*1.2, 6);
     else ctx.rect(labelX-tm.width/2-pad, labelY-fs/2-pad*0.6, tm.width+pad*2, fs+pad*1.2);
     ctx.fill(); ctx.fillStyle = col; ctx.shadowColor='rgba(0,0,0,0.9)'; ctx.shadowBlur=5;
-    ctx.fillText(`${cobb}°`, labelX, labelY);
+    ctx.fillText(label, labelX, labelY);
     ctx.restore();
 
     // Handles
@@ -241,8 +244,7 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
   useEffect(() => { redrawRef.current = redraw; }, [redraw]);
 
   useEffect(() => {
-    const cobb = computeLiveCobb(lines.upper, lines.lower);
-    setLiveCobb(cobb);
+
     redraw(lines, activeHandle, hoveredHandle);
   }, [lines, activeHandle, hoveredHandle, redraw]);
 
@@ -299,14 +301,13 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
   };
 
   /** Returns pointer position in CSS (logical) pixels — no DPR scaling. */
-  const getPos = (e: React.MouseEvent | React.TouchEvent): { cx: number; cy: number } => {
-    const cvs  = canvasRef.current!;
-    const rect = cvs.getBoundingClientRect();
-    const cl   = 'touches' in e ? e.touches[0] : e;
-    return { cx: cl.clientX - rect.left, cy: cl.clientY - rect.top };
+  const dragRef = useRef<{pointerId:number; key:HandleKey; offset:NormPoint; start:EditLines}|null>(null);
+  const getPos = (e:React.PointerEvent<HTMLCanvasElement>) => {
+    const rect=e.currentTarget.getBoundingClientRect();
+    return {x:e.clientX-rect.left,y:e.clientY-rect.top};
   };
 
-  const findHandle = (cx: number, cy: number): HandleKey | null => {
+  const findHandle = (cx: number, cy: number) => {
     const { cssW, cssH } = getCanvasCssDims();
     const reg = computeLetterbox(naturalW, naturalH, cssW, cssH);
     // Hit radius uses CSS dimensions to match the drawn handle size in redraw()
@@ -319,11 +320,11 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
       lower_p2: normToCanvas(lower.x2, lower.y2, reg),
     };
     let best: HandleKey | null = null, bestD = Infinity;
-    (Object.entries(handles) as [HandleKey, NormPoint][]).forEach(([key, pt]) => {
+    for (const [key, pt] of Object.entries(handles) as [HandleKey, NormPoint][]) {
       const d = Math.hypot(cx - pt.x, cy - pt.y);
       if (d < hR && d < bestD) { bestD = d; best = key; }
-    });
-    return best;
+    }
+    return best ? {key:best,point:handles[best]} : null;
   };
 
   const updateHandle = (key: HandleKey, cx: number, cy: number) => {
@@ -340,28 +341,33 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
     });
   };
 
-  const onMouseDown = (e: React.MouseEvent) => {
-    const { cx, cy } = getPos(e);
-    const h = findHandle(cx, cy);
-    if (h) { setActive(h); e.preventDefault(); }
+  const onPointerDown = (e:React.PointerEvent<HTMLCanvasElement>) => {
+    if (dragRef.current || e.button!==0) return;
+    const p=getPos(e);
+    const hit=findHandle(p.x,p.y);
+    if (!hit) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current={pointerId:e.pointerId,key:hit.key,start:linesRef.current,
+      offset:{x:hit.point.x-p.x,y:hit.point.y-p.y}};
+    setActive(hit.key);
   };
-  const onMouseMove = (e: React.MouseEvent) => {
-    const { cx, cy } = getPos(e);
-    if (activeHandle) { updateHandle(activeHandle, cx, cy); }
-    else setHovered(findHandle(cx, cy));
+  const onPointerMove = (e:React.PointerEvent<HTMLCanvasElement>) => {
+    const p=getPos(e),drag=dragRef.current;
+    if (!drag) setHovered(findHandle(p.x,p.y)?.key??null);
+    else if (drag.pointerId===e.pointerId) updateHandle(drag.key,p.x+drag.offset.x,p.y+drag.offset.y);
   };
-  const onMouseUp = () => setActive(null);
-  const onTouchStart = (e: React.TouchEvent) => {
-    const { cx, cy } = getPos(e); const h = findHandle(cx, cy);
-    if (h) { setActive(h); e.preventDefault(); }
-  };
-  const onTouchMove = (e: React.TouchEvent) => {
-    if (!activeHandle) return;
-    e.preventDefault(); const { cx, cy } = getPos(e); updateHandle(activeHandle, cx, cy);
+  const endDrag = (e:React.PointerEvent<HTMLCanvasElement>) => {
+    const drag=dragRef.current;
+    if (!drag || drag.pointerId!==e.pointerId) return;
+    if (e.type!=='pointerup') setLines(drag.start);
+    dragRef.current=null;
+    setActive(null);
+    setHovered(null);
   };
 
   const handleSave = () => {
-    const cobb = computeLiveCobb(lines.upper, lines.lower);
+    if(!valid)return;
+    const cobb=liveCobb;
     onSave({ upper: lines.upper, lower: lines.lower, cobb });
   };
 
@@ -374,14 +380,14 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
     en: {
       title:'Edit Endplate Lines', sub:'Drag ○ handles to correct endplate position',
       aiRef:'AI original (dashed)', liveCobb:'Live Cobb',
-      save:'💾 Save Corrected', reset:'↺ Reset to AI', cancel:'✕ Cancel',
-      guide:'1) Drag cyan ○ handles on upper endplate  2) Drag magenta ○ handles on lower endplate  3) Verify live Cobb  4) Save',
+      save:'💾 Save Corrected', reset:'↺ Reset edits', cancel:'✕ Cancel',
+      guide:'1) Drag handles on upper endplate  2) Drag handles on lower endplate  3) Verify live Cobb  4) Save',
     },
     tr: {
       title:'Endplate Çizgilerini Düzenle', sub:'○ noktalarını sürükleyerek endplate konumunu düzeltin',
       aiRef:'AI orijinal (kesik)', liveCobb:'Canlı Cobb',
-      save:'💾 Kaydet', reset:'↺ AI\'ya Dön', cancel:'✕ İptal',
-      guide:'1) Siyan ○ üst endplate uçlarını sürükle  2) Magenta ○ alt endplate uçlarını sürükle  3) Canlı Cobb\'u kontrol et  4) Kaydet',
+      save:'💾 Kaydet', reset:'↺ Değişiklikleri geri al', cancel:'✕ İptal',
+      guide:'1) Üst çizginin uçlarını sürükle  2) Alt çizginin uçlarını sürükle  3) Canlı Cobb\'u kontrol et  4) Kaydet',
     },
     ar: {
       title:'تحرير خطوط الصفيحة', sub:'اسحب ○ لتصحيح الموضع',
@@ -415,27 +421,27 @@ export const ManualCorrectionPanel: React.FC<ManualCorrectionPanelProps> = ({
         </div>
         <div style={{ textAlign:'right' }}>
           <div style={{ fontSize:10, color:'#7a8fa0' }}>{t.liveCobb}</div>
-          <div style={{ fontSize:32, fontWeight:200, color:'#00c853', lineHeight:1 }}>{liveCobb}°</div>
+          <output aria-label={t.liveCobb} style={{ fontSize:32, fontWeight:200, color:'#00c853', lineHeight:1 }}>{valid?`${liveCobb}°`:'—'}</output>
         </div>
       </div>
 
       <div style={{ position:'relative', background:'#000', borderRadius:8, overflow:'hidden', cursor: activeHandle ? 'grabbing' : hoveredHandle ? 'grab' : 'crosshair' }}>
         <canvas
           ref={canvasRef}
-          style={{ display:'block', width:'100%', height:'auto' }}
-          onMouseDown={onMouseDown}
-          onMouseMove={onMouseMove}
-          onMouseUp={onMouseUp}
-          onMouseLeave={onMouseUp}
-          onTouchStart={onTouchStart}
-          onTouchMove={onTouchMove}
-          onTouchEnd={onMouseUp}
-          onTouchCancel={onMouseUp}
+          style={{ display:'block', width:'100%', height:'auto',touchAction:'none' }}
+          aria-label={t.title}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onLostPointerCapture={endDrag}
+          onPointerLeave={()=>setHovered(null)}
         />
       </div>
 
       <div style={{ display:'flex', gap:8, marginTop:10 }}>
-        <button onClick={handleSave}  style={btnStyle('#00c853')}>{t.save}</button>
+        {!valid&&<p role="alert">{lang==='tr'?'Uçları ayırın ve üst çizgiyi alt çizginin üzerine yerleştirin.':lang==='ar'?'تحقق من ترتيب الخطين ونهاياتهما.':'Check line order and separate the endpoints.'}</p>}
+        <button disabled={!valid||!!activeHandle} onClick={handleSave}  style={btnStyle('#00c853')}>{t.save}</button>
         <button onClick={handleReset} style={btnStyle('#f0a045')}>{t.reset}</button>
         <button onClick={onCancel}    style={btnStyle('#e05555')}>{t.cancel}</button>
       </div>

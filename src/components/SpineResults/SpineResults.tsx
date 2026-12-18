@@ -2,7 +2,6 @@ import React from 'react';
 import type { ProcessedSpineResult } from '@/lib/cobbCalculation';
 import type { SpineAnalysisResult } from '@/types';
 import type { Translations, Lang } from '@/lib/i18n';
-import { estimateProgressionRisk } from '@/lib/cobbCalculation';
 
 interface SpineResultsProps {
   processed: ProcessedSpineResult;
@@ -23,9 +22,9 @@ const SEV_COL: Record<string,string> = { normal:'#00d68f',              mild:'#f
 const PAL = ['#00c853','#e53935','#2196f3'];
 
 export const SpineResults: React.FC<SpineResultsProps> = ({
-  processed, raw, lang, t, patientAge, patientGender, risserStage, notes, onNotesChange, onEditLines
+  processed, raw, lang, t, notes, onNotesChange, onEditLines
 }) => {
-  const cf   = raw.measurement_confidence ?? 'medium';
+  const cf   = processed.isReliable ? raw.measurement_confidence ?? 'medium' : 'low';
   const cfCol = { high:'#00c853', medium:'#f0a045', low:'#e05555' }[cf] ?? '#f0a045';
   const ts   = new Date().toLocaleString();
 
@@ -41,7 +40,9 @@ export const SpineResults: React.FC<SpineResultsProps> = ({
         <span style={{ fontSize:11, color:'#4a5a6a', fontFamily:'monospace' }}>🕐 {ts}</span>
       </div>
 
-      {/* Image quality banner */}
+      {!processed.processedCurves.length&&<p role="alert" style={{color:'#ffd28a'}}>
+        {lang==='tr'?'Ölçülebilir eğri bulunamadı. Görüntüyü kontrol edin veya manuel ölçümü kullanın.':lang==='ar'?'لم يتم تحديد منحنى للقياس. راجع الصورة أو استخدم القياس اليدوي.':'No measurable curve found. Check the image or measure manually.'}
+      </p>}
       {raw.image_quality && raw.image_quality !== 'good' && (
         <div style={{ padding:'10px 14px', borderRadius:8, background: raw.image_quality==='poor'?'rgba(240,160,69,.1)':'rgba(224,85,85,.1)', border:`1px solid ${raw.image_quality==='poor'?'#f0a045':'#e05555'}55`, fontSize:13, color: raw.image_quality==='poor'?'#f0a045':'#e05555', lineHeight:1.5 }}>
           <strong>⚠️ {raw.image_quality==='poor'
@@ -57,8 +58,6 @@ export const SpineResults: React.FC<SpineResultsProps> = ({
           📐 {lang==='ar'?'تم استخدام طريقة السويقة (الصفائح النهائية غير مرئية)':lang==='en'?'Pedicle reference method used (endplates not visible)':'Pedikül referans yöntemi kullanıldı (endplate görüntülenemiyor)'}
         </div>
       )}
-
-      {/* Local geometry discrepancy warnings suppressed — AI measurement is primary */}
 
       {/* AI warnings from response */}
       {(raw.warnings ?? []).map((w,i) => (
@@ -95,7 +94,16 @@ export const SpineResults: React.FC<SpineResultsProps> = ({
               <Metric val={`${c.upper_vertebra_name??'?'}↓${c.lower_vertebra_name??'?'}`} lbl={t.vert} col="#eef2f7" small />
             </div>
 
-            {/* Local geometry warnings removed — AI measurement is primary */}
+            {!c.manually_corrected && !c.validation.isConsistent && (
+              <div role="alert" style={{marginTop:10,padding:10,borderRadius:8,background:'#352517',color:'#ffd28a',fontSize:13,lineHeight:1.5}}>
+                <strong>{lang==='tr'?'Ölçümü doğrulayın':lang==='ar'?'تحقق من القياس':'Check the measurement'}</strong>
+                <div>AI {c.validation.aiReportedCobb}° · {lang==='tr'?'Çizgiler':lang==='ar'?'الخطوط':'Lines'} {c.validation.geometryCobb}°</div>
+                <div>{lang==='tr'?'Arşive eklemek için çizgileri doğrulayıp kaydedin.':lang==='ar'?'راجع الخطوط واحفظها قبل الأرشفة.':'Review and save the lines before archiving.'}</div>
+                <button className="workflow-secondary" style={{marginTop:6}} onClick={()=>onEditLines(i)}>
+                  {lang==='tr'?'Çizgileri kontrol et':lang==='ar'?'راجع الخطوط':'Review lines'}
+                </button>
+              </div>
+            )}
 
             {c.manually_corrected && (
               <div style={{ marginTop:8, fontSize:11, color:'#f0a045' }}>
@@ -120,16 +128,10 @@ export const SpineResults: React.FC<SpineResultsProps> = ({
         </div>
       )}
 
-      {/* Growth prediction */}
-      <GrowthPrediction raw={raw} patientAge={patientAge} patientGender={patientGender} risser={risserStage} lang={lang} t={t} />
-
       {/* Recommendations */}
       {(processed.ageBasedRecommendation || processed.treatmentPlan || processed.followupPlan) && (
         <RecSection processed={processed} t={t} />
       )}
-
-      {/* Risser staging */}
-      <RisserBox t={t} />
 
       {/* Doctor notes */}
       <div>
@@ -144,9 +146,9 @@ export const SpineResults: React.FC<SpineResultsProps> = ({
       </div>
 
       {/* Edit lines button */}
-      <button onClick={() => onEditLines(0)} style={{ width:'100%', padding:9, background:'rgba(0,200,83,.08)', border:'1px solid rgba(0,200,83,.3)', borderRadius:8, color:'#00c853', fontSize:13, fontWeight:700, cursor:'pointer', fontFamily:'inherit' }}>
+      {!!processed.processedCurves.length && <button onClick={() => onEditLines(0)} style={{ width:'100%', padding:9, background:'rgba(0,200,83,.08)', border:'1px solid rgba(0,200,83,.3)', borderRadius:8, color:'#00c853', fontSize:13, fontWeight:700, cursor:'pointer', fontFamily:'inherit' }}>
         {t.editLines}
-      </button>
+      </button>}
 
       {/* Disclaimer */}
       <div style={{ marginTop:8, borderLeft:'2px solid rgba(240,160,69,.35)', padding:'7px 12px', fontSize:13, color:'#7a8fa0' }}>
@@ -165,38 +167,6 @@ const Metric: React.FC<{ val:string; lbl:string; sub?:string; col:string; small?
     {lbl && <div style={{ fontSize:11, color:'#7a8fa0', marginTop:2 }}>{lbl}</div>}
   </div>
 );
-
-const GrowthPrediction: React.FC<{ raw:SpineAnalysisResult; patientAge:string; patientGender:string; risser?:string; lang:Lang; t:Translations }> = ({ raw, patientAge, patientGender, risser, lang, t }) => {
-  if (!raw.curves?.length) return null;
-  const cobb = raw.curves[0]?.cobb_angle;
-  const age  = parseFloat(patientAge);
-  if (!cobb || isNaN(age)) return null;
-  const isFemale = patientGender?.toLowerCase().includes('female') || patientGender === 'Kadın';
-  const risserN  = risser ? parseInt(risser) : undefined;
-  const pred = estimateProgressionRisk(cobb, age, isFemale, risserN, lang);
-  const col  = { low:'#00c853', medium:'#f0a045', high:'#e05555' }[pred.risk];
-  const riskLbl = lang==='ar'
-    ? { low:'خطر منخفض', medium:'خطر متوسط', high:'خطر مرتفع' }[pred.risk]
-    : lang==='en'
-    ? { low:'Low Risk', medium:'Moderate Risk', high:'High Risk' }[pred.risk]
-    : { low:'Düşük Risk', medium:'Orta Risk', high:'Yüksek Risk' }[pred.risk];
-  const citation = lang==='ar'
-    ? 'Lonstein & Carlson (1992) · استناداً إلى العمر والجنس والمرحلة وزاوية كوب'
-    : lang==='en'
-    ? 'Lonstein & Carlson (1992) · Based on age, sex, stage and Cobb angle'
-    : 'Lonstein & Carlson (1992) · Yaş, cinsiyet, evre ve Cobb açısı baz alındı';
-  return (
-    <div style={{ background:`${col}08`, border:`1px solid ${col}22`, borderRadius:12, padding:14 }}>
-      <div style={{ fontSize:10, letterSpacing:'1px', color:'#7a8fa0', fontWeight:700, marginBottom:8 }}>{t.growthTitle}</div>
-      <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:8 }}>
-        <div style={{ width:10, height:10, borderRadius:'50%', background:col, flexShrink:0 }}/>
-        <span style={{ fontSize:15, color:col, fontWeight:600 }}>{riskLbl}</span>
-      </div>
-      <div style={{ fontSize:14, color:'#b0bec5', lineHeight:1.6 }}>{pred.recommendation}</div>
-      <div style={{ fontSize:11, color:'#4a5a6a', marginTop:6 }}>{citation}</div>
-    </div>
-  );
-};
 
 // Now uses processedSpine (locally generated clinical text) — not raw AI text
 const RecSection: React.FC<{ processed:ProcessedSpineResult; t:Translations }> = ({ processed, t }) => (
@@ -227,22 +197,6 @@ const RecCard: React.FC<{ ico:string; title:string; body:string }> = ({ ico, tit
     <div style={{ fontSize:18, marginBottom:6 }}>{ico}</div>
     <div style={{ fontSize:10, letterSpacing:'1px', color:'#00c853', marginBottom:7, fontWeight:700 }}>{title}</div>
     <div style={{ fontSize:14, color:'#7a8fa0', lineHeight:1.65 }} dangerouslySetInnerHTML={{ __html: (body||'—').replace(/\n/g,'<br/>') }}/>
-  </div>
-);
-
-const RisserBox: React.FC<{ t:Translations }> = ({ t }) => (
-  <div style={{ background:'rgba(0,200,83,.04)', border:'1px solid rgba(0,200,83,.15)', borderRadius:12, padding:15, marginTop:10 }}>
-    <div style={{ fontSize:10, letterSpacing:'1px', color:'#00c853', marginBottom:10, fontWeight:700 }}>{t.risserTitle}</div>
-    <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10 }}>
-      <div>
-        <strong style={{ color:'#eef2f7', display:'block', marginBottom:4, fontSize:14 }}>{t.risserH}</strong>
-        <div style={{ fontSize:14, color:'#7a8fa0', lineHeight:1.7 }} dangerouslySetInnerHTML={{ __html: t.risserC }}/>
-      </div>
-      <div>
-        <strong style={{ color:'#eef2f7', display:'block', marginBottom:4, fontSize:14 }}>{t.sandersH}</strong>
-        <div style={{ fontSize:14, color:'#7a8fa0', lineHeight:1.7 }} dangerouslySetInnerHTML={{ __html: t.sandersC }}/>
-      </div>
-    </div>
   </div>
 );
 
